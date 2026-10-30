@@ -34,7 +34,8 @@ interface MetaWebhookEntry {
 
 interface MetaWebhookChange {
   value: MetaWebhookValue;
-  field: "messages";
+  // smb_* e history: eventos de coexistência (número no app WhatsApp Business + Cloud API)
+  field: "messages" | "smb_message_echoes" | "smb_app_state_sync" | "history";
 }
 
 interface MetaWebhookValue {
@@ -45,6 +46,8 @@ interface MetaWebhookValue {
   };
   contacts?: MetaWebhookContact[];
   messages?: MetaWebhookMessage[];
+  // Mensagens digitadas no app WhatsApp Business (coexistência); `from` é o nosso número, `to` o cliente
+  message_echoes?: (Omit<MetaWebhookMessage, "from"> & { from: string; to: string })[];
   statuses?: MetaWebhookStatus[];
   errors?: MetaApiError[];
 }
@@ -478,6 +481,11 @@ Deno.serve(async (req) => {
   const change = payload.entry[0].changes[0];
   const value = change.value;
 
+  // Coexistência: echoes do app Business, sync de contatos e histórico
+  if (change.field !== "messages") {
+    return await handleCoexistenceChange(supabase, channel, channelId, payload, change);
+  }
+
   // Opportunistically backfill display_phone_number into channel settings.
   // Every Meta webhook carries metadata.display_phone_number (e.g. "+55 11 99999-9999").
   // We only write once — if settings.displayPhone is already set, skip.
@@ -568,6 +576,120 @@ Deno.serve(async (req) => {
     });
   }
 });
+
+// =============================================================================
+// COEXISTENCE (WhatsApp Business app + Cloud API no mesmo número)
+// =============================================================================
+
+/**
+ * Trata os campos de coexistência. Só `smb_message_echoes` tem efeito hoje;
+ * `smb_app_state_sync` e `history` são registrados em messaging_webhook_events
+ * (para inspeção) e confirmados com 200.
+ */
+async function handleCoexistenceChange(
+  supabase: ReturnType<typeof createClient>,
+  channel: { id: string; organization_id: string },
+  channelId: string,
+  payload: MetaCloudWebhookPayload,
+  change: MetaWebhookChange
+) {
+  const echoes = change.field === "smb_message_echoes" ? change.value.message_echoes ?? [] : [];
+  const externalEventId =
+    echoes[0] ? `echo_${echoes[0].id}` : `${change.field}_${payload.entry[0].id}_${Date.now()}`;
+
+  const { error: eventInsertErr } = await supabase.from("messaging_webhook_events").insert({
+    channel_id: channelId,
+    event_type: change.field,
+    external_event_id: externalEventId,
+    payload: payload as unknown as Record<string, unknown>,
+    processed: false,
+  });
+  if (eventInsertErr?.message?.toLowerCase().includes("duplicate")) {
+    return json(200, { ok: true, duplicate: true, event_id: externalEventId });
+  }
+  if (eventInsertErr) console.error("Error logging webhook event:", eventInsertErr);
+
+  let errorMessage: string | null = null;
+  try {
+    for (const echo of echoes) {
+      await handleMessageEcho(supabase, channel, echo);
+    }
+  } catch (error) {
+    console.error("Coexistence processing error:", error);
+    errorMessage = error instanceof Error ? error.message : "Unknown error";
+  }
+
+  await supabase
+    .from("messaging_webhook_events")
+    .update({ processed: true, processed_at: new Date().toISOString(), error: errorMessage })
+    .eq("channel_id", channelId)
+    .eq("external_event_id", externalEventId);
+
+  // Sempre 200 para a Meta não reenviar
+  return json(200, { ok: !errorMessage, event_type: change.field });
+}
+
+/**
+ * Mensagem digitada por uma pessoa no app WhatsApp Business: grava como saída
+ * e pausa a IA na conversa, para o agente não responder por cima do humano.
+ */
+async function handleMessageEcho(
+  supabase: ReturnType<typeof createClient>,
+  channel: { id: string; organization_id: string },
+  echo: NonNullable<MetaWebhookValue["message_echoes"]>[number]
+) {
+  const customerId = isBSUID(echo.to) ? echo.to : normalizePhone(echo.to);
+  if (!customerId) throw new Error("Echo sem destinatário (to)");
+
+  const { data: conv, error: convErr } = await supabase
+    .from("messaging_conversations")
+    .select("id, metadata")
+    .eq("channel_id", channel.id)
+    .eq("external_contact_id", customerId)
+    .maybeSingle();
+  if (convErr) throw convErr;
+  if (!conv) {
+    // Sem conversa no CRM (ex.: histórico anterior ao onboarding): nada a atualizar
+    console.log(`[Webhook] Echo para ${customerId} sem conversa no CRM, ignorado`);
+    return;
+  }
+
+  const content = extractContent(echo as unknown as MetaWebhookMessage);
+  const sentAt = new Date(parseInt(echo.timestamp) * 1000);
+
+  const { error: msgErr } = await supabase.from("messaging_messages").insert({
+    conversation_id: conv.id,
+    external_id: echo.id,
+    direction: "outbound",
+    content_type: content.type,
+    content,
+    status: "sent",
+    sent_at: sentAt.toISOString(),
+    sender_type: "user",
+    sender_name: "App WhatsApp Business",
+    metadata: { meta_message_id: echo.id, timestamp: echo.timestamp, source: "whatsapp_business_app" },
+  });
+  if (msgErr) {
+    // Duplicata = mensagem que o próprio CRM enviou: não é humano, não pausa a IA
+    if (msgErr.message.toLowerCase().includes("duplicate")) return;
+    throw msgErr;
+  }
+
+  await supabase
+    .from("messaging_conversations")
+    .update({
+      last_message_at: sentAt.toISOString(),
+      last_message_preview: getMessagePreview(content),
+      last_message_direction: "outbound",
+      metadata: {
+        ...((conv.metadata as Record<string, unknown>) ?? {}),
+        ai_paused: true,
+        ai_paused_reason: "human_reply_whatsapp_business_app",
+        ai_paused_at: new Date().toISOString(),
+      },
+    })
+    .eq("id", conv.id);
+}
 
 // =============================================================================
 // AI PROCESSING TRIGGER
