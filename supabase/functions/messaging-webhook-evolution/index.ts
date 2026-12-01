@@ -29,6 +29,9 @@ interface EvolutionMessageKey {
   remoteJid: string;
   id: string;
   fromMe: boolean;
+  /** Evolution v2.3+: número real (…@s.whatsapp.net) quando remoteJid vem como …@lid. */
+  remoteJidAlt?: string;
+  senderPn?: string;
 }
 
 /** Dados de anúncio "Click to WhatsApp" (só vêm quando a Meta/WhatsApp os repassam). */
@@ -130,16 +133,45 @@ function getApiKeyFromRequest(req: Request): string {
  * Handles @s.whatsapp.net and @lid suffixes.
  * Falls back to senderPn when @lid is detected (Evolution bug).
  */
-function normalizeRemoteJid(remoteJid: string, senderPn?: string): string | null {
-  if (!remoteJid) return null;
-  // @lid bug: Evolution às vezes retorna lid em vez do número real
-  if (remoteJid.includes("@lid") && senderPn) {
-    const digits = senderPn.replace(/\D/g, "");
+function normalizeRemoteJid(data: EvolutionMessageData): { phone: string | null; lid: string | null } {
+  const remoteJid = data.key.remoteJid;
+  if (!remoteJid) return { phone: null, lid: null };
+
+  const toPhone = (jid: string) => {
+    const digits = jid.split("@")[0].split(":")[0].replace(/\D/g, "");
     return digits ? `+${digits}` : null;
+  };
+
+  if (remoteJid.includes("@lid")) {
+    // Identificador novo do WhatsApp: o número real vem em remoteJidAlt (v2.3+) ou senderPn.
+    const alt = [data.key.remoteJidAlt, data.key.senderPn, data.senderPn].find(
+      (j) => j && !j.includes("@lid") && /\d/.test(j)
+    );
+    // Sem número real, usa os dígitos do lid (comportamento antigo); a busca por
+    // metadata.whatsapp_lid ainda acha a conversa original se ela já guardou o lid.
+    return { phone: toPhone(alt ?? remoteJid), lid: remoteJid };
   }
-  const phone = remoteJid.split("@")[0];
+
+  return { phone: toPhone(remoteJid), lid: null };
+}
+
+/**
+ * Variações do mesmo celular brasileiro: o WhatsApp às vezes entrega o número
+ * sem o nono dígito (+55 DD 8 dígitos) e às vezes com ele (+55 DD 9 + 8 dígitos).
+ */
+function phoneVariants(phone: string): string[] {
   const digits = phone.replace(/\D/g, "");
-  return digits ? `+${digits}` : null;
+  const variants = new Set([phone]);
+  if (digits.startsWith("55")) {
+    const ddd = digits.slice(2, 4);
+    const local = digits.slice(4);
+    if (local.length === 9 && local.startsWith("9")) {
+      variants.add(`+55${ddd}${local.slice(1)}`);
+    } else if (local.length === 8 && /^[6-9]/.test(local)) {
+      variants.add(`+55${ddd}9${local}`);
+    }
+  }
+  return [...variants];
 }
 
 /**
@@ -526,12 +558,13 @@ async function handleMessagesUpsert(
   const isFromMe = data.key.fromMe === true;
   const direction = isFromMe ? "outbound" : "inbound";
 
-  // Pass senderPn for @lid fallback (Evolution bug workaround)
-  const phone = normalizeRemoteJid(remoteJid, data.senderPn);
+  // @lid: o número real vem em key.remoteJidAlt / senderPn (ver normalizeRemoteJid)
+  const { phone, lid } = normalizeRemoteJid(data);
   if (!phone) {
     console.warn(`[Evolution] Could not normalize remoteJid: ${remoteJid}`);
     return;
   }
+  const variants = phoneVariants(phone);
 
   const externalMessageId = data.key.id;
   const { contentType, content } = extractMessageContent(data);
@@ -541,15 +574,31 @@ async function handleMessagesUpsert(
     ? new Date(data.messageTimestamp * 1000)
     : new Date();
 
-  // Find existing conversation
-  const { data: existingConv, error: convFindErr } = await supabase
+  // Find existing conversation: pelo número (com e sem o nono dígito) e, se não achar, pelo lid
+  const { data: convByPhone, error: convFindErr } = await supabase
     .from("messaging_conversations")
-    .select("id, contact_id")
+    .select("id, contact_id, metadata")
     .eq("channel_id", channel.id)
-    .eq("external_contact_id", phone)
+    .in("external_contact_id", variants)
+    .order("created_at", { ascending: true })
+    .limit(1)
     .maybeSingle();
 
   if (convFindErr) throw convFindErr;
+
+  let existingConv = convByPhone;
+  if (!existingConv && lid) {
+    const { data: convByLid, error: lidFindErr } = await supabase
+      .from("messaging_conversations")
+      .select("id, contact_id, metadata")
+      .eq("channel_id", channel.id)
+      .eq("metadata->>whatsapp_lid", lid)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (lidFindErr) throw lidFindErr;
+    existingConv = convByLid;
+  }
 
   let conversationId: string;
   let contactId: string | null = null;
@@ -557,13 +606,23 @@ async function handleMessagesUpsert(
   if (existingConv) {
     conversationId = existingConv.id;
     contactId = existingConv.contact_id;
+
+    // Guarda o lid para reconhecer a conversa quando o número real não vier junto
+    const convMeta = (existingConv.metadata as Record<string, unknown>) ?? {};
+    if (lid && convMeta.whatsapp_lid !== lid) {
+      const { error: lidSaveErr } = await supabase
+        .from("messaging_conversations")
+        .update({ metadata: { ...convMeta, whatsapp_lid: lid } })
+        .eq("id", conversationId);
+      if (lidSaveErr) console.error("[Evolution] Failed to save whatsapp_lid:", lidSaveErr);
+    }
   } else {
     // Find or create contact
     const { data: existingContact, error: contactLookupErr } = await supabase
       .from("contacts")
       .select("id")
       .eq("organization_id", channel.organization_id)
-      .eq("phone", phone)
+      .in("phone", variants)
       .is("deleted_at", null)
       .order("created_at")
       .limit(1)
@@ -601,6 +660,22 @@ async function handleMessagesUpsert(
     // Origem de anúncio: só na primeira mensagem recebida da conversa
     const adAttribution = isFromMe ? null : extractAdAttribution(data);
 
+    // Conversa iniciada pela DG (prospecção pela Evolution ou mensagem do celular para
+    // um número novo): não é lead de entrada. IA pausada desde o início e sem negócio no funil.
+    const startedByDg = isFromMe;
+    const newConvMetadata: Record<string, unknown> = {
+      ...(adAttribution ? { ad_attribution: adAttribution } : {}),
+      ...(lid ? { whatsapp_lid: lid } : {}),
+      ...(startedByDg
+        ? {
+            started_by: "dg",
+            ai_paused: true,
+            ai_paused_reason: "iniciada_pela_dg",
+            ai_paused_at: new Date().toISOString(),
+          }
+        : {}),
+    };
+
     // Create conversation
     const { data: newConv, error: convCreateErr } = await supabase
       .from("messaging_conversations")
@@ -613,7 +688,7 @@ async function handleMessagesUpsert(
         contact_id: contactId,
         status: "open",
         priority: "normal",
-        ...(adAttribution ? { metadata: { ad_attribution: adAttribution } } : {}),
+        ...(Object.keys(newConvMetadata).length > 0 ? { metadata: newConvMetadata } : {}),
       })
       .select("id")
       .single();
@@ -621,8 +696,8 @@ async function handleMessagesUpsert(
     if (convCreateErr) throw convCreateErr;
     conversationId = newConv.id;
 
-    // Auto-create deal if lead routing rule exists
-    if (contactId) {
+    // Auto-create deal if lead routing rule exists (só para quem escreveu primeiro)
+    if (contactId && !startedByDg) {
       const routingRule = await getLeadRoutingRule(supabase, channel.id);
       if (routingRule) {
         await autoCreateDeal(supabase, {
