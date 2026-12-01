@@ -9,7 +9,9 @@ Este repositório é **público**: nunca commitar tokens, App Secret, chaves ou 
 ## O negócio
 - DG Growth vende implantação de IA (atendimento, vendas, operação) e, desde 04/11/2026, também **Marketing & Growth**
   (tráfego pago, social media, sites/landing pages, estratégia de growth). Ver seção 1c.
-- Porta de entrada: **Diagnóstico de IA — 30 min, R$ 130 (Pix)**. Projetos a partir de R$ 2.500.
+- **27/11/2026: o Diagnóstico de IA pago foi retirado** (era um teste). IA: o agente encaminha ao especialista, sem cobrança.
+  Projetos a partir de R$ 2.500. Roteiro `supabase/manual/20261127_agente_sem_diagnostico.sql` **aplicado no banco em 27/11**
+  (pelo Carlos, conferência ok).
 - Público: fábricas e negócios que faturam **mais de R$ 70 mil/mês**, foco em São Paulo capital.
 - Roteiros completos do agente SDR/Closer, objeções e decisões: Claude Doc
   https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw
@@ -34,9 +36,10 @@ conversa e negócio (etapa "Novo lead") → `POST /api/messaging/ai/process` →
   (modelos maiores deram 503 "high demand" no plano gratuito e estouraram os 60s da Vercel).
 - **Duas frentes (desde 04/11/2026)**: IA e Marketing & Growth (tráfego pago, social media/criativos, sites/LPs, growth).
   Fase 1 = um funil só; o SDR faz a triagem no prompt. Marketing: corte de R$ 2.500/mês (gestão R$ 800–1.000 + verba ~R$ 1.500),
-  porta de entrada = reunião estratégica gratuita de 30 min. Prompts em `supabase/manual/20261104_agente_dois_segmentos.sql`.
+  porta de entrada = reunião estratégica gratuita de 30 min. Prompts em `supabase/manual/20261127_agente_sem_diagnostico.sql`.
 - Agentes por etapa em `stage_ai_config`: **Novo lead = SDR** (qualifica segmento, faturamento,
-  dor, urgência, decisor) e **Qualificado = Closer** (agenda Diagnóstico, cobra Pix, pede e-mail).
+  dor, urgência, decisor) e **Qualificado = Closer** (IA: pede e-mail e passa ao especialista, sem cobrança;
+  Marketing: agenda a reunião gratuita e pede e-mail).
   Atenção: ligar/desligar a IA da etapa pela UI **sobrescreve o prompt com o padrão** — reaplicar.
   Manter `notify_team = false` nas etapas de IA (true causa handoff imediato).
 - Correções já feitas (PR #1): `sourceLabel` duplicado, `messageId` deve ser o UUID interno,
@@ -55,7 +58,8 @@ O Carlos continua respondendo pelo celular no mesmo número; a IA atende site e 
 - Canal no CRM: `messaging_channels.id = c6618546-0438-45ca-b7cb-3668d08a7251` (provider `evolution`,
   status `connected`; **só `connected`/`active` são aceitos pelo webhook**). Regra em `lead_routing_rules`
   leva novos contatos ao board principal, etapa "Novo lead".
-- Edge function `messaging-webhook-evolution`: publicada no Supabase (versão 3, verify_jwt **desligado**).
+- Edge function `messaging-webhook-evolution`: publicada no Supabase (versão 5 em 01/12/2026, verify_jwt **desligado**).
+  O plugin do Supabase está ligado nesta pasta (`.claude/settings.json`, conta da DG): dá para publicar e rodar SQL daqui.
   Autenticação: header `apikey` do webhook = `credentials.apiKey` do canal.
 - **Segredos** ficam no GCP Secret Manager (`evolution-api-key`, `evolution-db-password`,
   `cloudflared-token`), lidos no boot por um serviço systemd (`evolution-stack`) que grava
@@ -64,7 +68,12 @@ O Carlos continua respondendo pelo celular no mesmo número; a IA atende site e 
   Rotacionar a API key: nova versão do secret → `sudo systemctl restart evolution-stack` →
   atualizar `credentials.apiKey` do canal (via SQL) e o header `apikey` do webhook (`POST /webhook/set/dggrowth`).
 - Configurações que importam: `DATABASE_SAVE_DATA_NEW_MESSAGE=true` e webhook com `base64:true`
-  (sem isso o áudio falha com "Message not found").
+  (sem isso o áudio falha com "Message not found"). Eventos do webhook: `MESSAGES_UPSERT`, `MESSAGES_UPDATE`,
+  `CONNECTION_UPDATE` e **`SEND_MESSAGE`** (ligado em 01/12/2026).
+- **Outros scripts usando a mesma instância (ex.: prospecção de sites):** mensagem enviada pela API dispara `SEND_MESSAGE`.
+  Desde a v5 da função (01/12/2026), conversa iniciada pela DG nasce com a IA pausada (`iniciada_pela_dg`) e **sem negócio**;
+  envio da API numa conversa existente pausa a IA como resposta humana. Ecos da própria IA do CRM são reconhecidos
+  (`claimCrmSentMessage`). Resposta com `@lid`: número real lido de `key.remoteJidAlt`; busca com e sem o nono dígito.
 - Comportamentos implementados:
   - Eco de mensagens enviadas (`fromMe`) é reivindicado, sem duplicar.
   - Resposta humana pelo celular **pausa a IA** da conversa (`metadata.ai_paused`).
@@ -80,9 +89,9 @@ O Carlos continua respondendo pelo celular no mesmo número; a IA atende site e 
 
 ### 1c. Agente SDR/Closer com duas frentes: IA e Marketing & Growth (no ar desde 04/11/2026)
 Fase 1: **um funil só**; a triagem entre as frentes fica no prompt do SDR. Sem mudança de código, funis ou etapas.
-- Fonte dos textos: `supabase/manual/20261104_agente_dois_segmentos.sql` (rodar de novo se alguém ligar/desligar
+- Fonte dos textos: `supabase/manual/20261127_agente_sem_diagnostico.sql` (rodar de novo se alguém ligar/desligar
   a IA da etapa pela UI, que sobrescreve o prompt). Aplicado por SQL no board `0e9b00f7-…` (etapas Novo lead e Qualificado).
-- **IA**: faturamento > R$ 70 mil/mês; Diagnóstico de IA 30 min, R$ 130 via Pix (abatido se fechar em 30 dias).
+- **IA** (desde 27/11/2026): faturamento > R$ 70 mil/mês; sem horário e sem pagamento; com o e-mail, o especialista dá continuidade.
 - **Marketing**: investimento mínimo R$ 2.500/mês (gestão R$ 800–1.000 + verba de anúncios a partir de ~R$ 1.500, paga ao
   Google/Meta). O SDR ancora o valor ANTES de oferecer a reunião; o Closer reconfirma uma vez. Porta de entrada:
   reunião estratégica **gratuita** de 30 min, sem Pix. Lead de IA abaixo de R$ 70 mil é perguntado se quer a trilha de Marketing.
@@ -95,7 +104,7 @@ Fase 1: **um funil só**; a triagem entre as frentes fica no prompt do SDR. Sem 
 - Critérios de avanço valem para as duas frentes (o `stage-evaluator` exige todos `met=true`); não criar critérios por frente.
 - **Testes de 04/11 (WhatsApp real):** perfil Marketing aprovado de ponta a ponta (triagem, âncora de orçamento, horário,
   reconfirmação, e-mail; negócio foi para "Diagnóstico agendado"; nenhum emoji, nenhum Pix).
-  **Falta testar:** (1) fábrica de IA com R$ 400 mil/mês → Diagnóstico e Pix; (3) loja com R$ 800/mês de anúncios →
+  **Falta testar:** (1) fábrica de IA com R$ 400 mil/mês → e-mail e passagem ao especialista, sem Pix (roteiro de 27/11); (3) loja com R$ 800/mês de anúncios →
   encerramento educado; (4) empresa faturando R$ 50 mil/mês → oferta da trilha de Marketing.
   Também falta testar handoff por "quero falar com um atendente" e a primeira mensagem vaga (pergunta de triagem).
 - Limitação conhecida: depois de "Diagnóstico agendado" não há IA; mensagens do lead (ex.: link do Instagram) ficam sem

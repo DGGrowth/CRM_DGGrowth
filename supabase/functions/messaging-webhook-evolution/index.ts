@@ -77,7 +77,7 @@ interface EvolutionUpdateData {
 }
 
 interface EvolutionUpsertPayload {
-  event: "messages.upsert";
+  event: "messages.upsert" | "send.message";
   instance: string;
   data: EvolutionMessageData;
 }
@@ -510,7 +510,10 @@ Deno.serve(async (req) => {
   const eventNorm = payload.event?.toLowerCase().replace(/_/g, ".");
 
   try {
-    if (eventNorm === "messages.upsert") {
+    if (eventNorm === "messages.upsert" || eventNorm === "send.message") {
+      // send.message = mensagem enviada pela API da Evolution (IA do CRM, prospecção ou outro
+      // script). Mesmo formato do upsert com fromMe=true: ecos do CRM são reconhecidos em
+      // claimCrmSentMessage; os demais pausam a IA da conversa ou criam a conversa já pausada.
       await handleMessagesUpsert(supabase, channel, payload as EvolutionUpsertPayload);
     } else if (eventNorm === "messages.update") {
       await handleMessagesUpdate(supabase, channel, payload as EvolutionUpdatePayload);
