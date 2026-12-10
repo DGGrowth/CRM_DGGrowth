@@ -16,8 +16,8 @@ Este repositório é **público**: nunca commitar tokens, App Secret, chaves ou 
   com meta combinada; valor do teste abatido do projeto. **Valores nunca são ditos pelo agente** (só o especialista).
 - Roteiro em vigor: `supabase/manual/20261210_agente_automacao_processos.sql`, **aplicado em 10/12/2026**.
   Os de 04/11 (duas frentes, diagnóstico por Pix) e 27/11 (este **nunca chegou ao banco**) estão obsoletos.
-- Roteiros antigos do agente SDR/Closer (duas frentes), objeções e decisões: Claude Doc
-  https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw (desatualizado)
+- Roteiro do agente SDR/Closer, objeções, configurações e decisões: Claude Doc
+  https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw (atualizado em 10/12/2026 com o roteiro em vigor)
 
 ## Onde as coisas rodam
 - **App (Vercel)**: https://crm-dg-growth.vercel.app — projeto `dg-growths-projects/crm-dg-growth`.
