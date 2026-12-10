@@ -7,14 +7,17 @@ Dono: Carlos Dias (Brasil, America/Sao_Paulo). Responda sempre em **português**
 Este repositório é **público**: nunca commitar tokens, App Secret, chaves ou senhas.
 
 ## O negócio
-- DG Growth vende implantação de IA (atendimento, vendas, operação) e, desde 04/11/2026, também **Marketing & Growth**
-  (tráfego pago, social media, sites/landing pages, estratégia de growth). Ver seção 1c.
-- **27/11/2026: o Diagnóstico de IA pago foi retirado** (era um teste). IA: o agente encaminha ao especialista, sem cobrança.
-  Projetos a partir de R$ 2.500. Roteiro `supabase/manual/20261127_agente_sem_diagnostico.sql` **aplicado no banco em 27/11**
-  (pelo Carlos, conferência ok).
-- Público: fábricas e negócios que faturam **mais de R$ 70 mil/mês**, foco em São Paulo capital.
-- Roteiros completos do agente SDR/Closer, objeções e decisões: Claude Doc
-  https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw
+- **Posicionamento desde 10/12/2026: melhoria e automação de processos** (automação + IA integradas a ERP/CRM,
+  resultado medido antes e depois). **Sem marketing** (a frente Marketing & Growth de 04/11 saiu do site e do agente).
+  Fonte da verdade: o site dggrowth.com.br, código em `Clientes\DG Growth\03_Site\Landing Page\Landing-DG-2026`
+  (renderizado por JS: ler os textos em `components/`, não pelo WebFetch).
+- Público: empresas de **todos os portes** com processos repetitivos (sem corte de faturamento).
+- Método: diagnóstico de processos → piloto em produção → expansão. Oferta de entrada: **teste de até 30 dias**
+  com meta combinada; valor do teste abatido do projeto. **Valores nunca são ditos pelo agente** (só o especialista).
+- Roteiro em vigor: `supabase/manual/20261210_agente_automacao_processos.sql`, **aplicado em 10/12/2026**.
+  Os de 04/11 (duas frentes, diagnóstico por Pix) e 27/11 (este **nunca chegou ao banco**) estão obsoletos.
+- Roteiros antigos do agente SDR/Closer (duas frentes), objeções e decisões: Claude Doc
+  https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw (desatualizado)
 
 ## Onde as coisas rodam
 - **App (Vercel)**: https://crm-dg-growth.vercel.app — projeto `dg-growths-projects/crm-dg-growth`.
@@ -34,12 +37,11 @@ conversa e negócio (etapa "Novo lead") → `POST /api/messaging/ai/process` →
   (a UI do CRM não edita credenciais; atualizar via SQL com `jsonb_set`).
 - IA: Gemini, modelo em `organization_settings.ai_model` = `gemini-3.5-flash-lite`
   (modelos maiores deram 503 "high demand" no plano gratuito e estouraram os 60s da Vercel).
-- **Duas frentes (desde 04/11/2026)**: IA e Marketing & Growth (tráfego pago, social media/criativos, sites/LPs, growth).
-  Fase 1 = um funil só; o SDR faz a triagem no prompt. Marketing: corte de R$ 2.500/mês (gestão R$ 800–1.000 + verba ~R$ 1.500),
-  porta de entrada = reunião estratégica gratuita de 30 min. Prompts em `supabase/manual/20261127_agente_sem_diagnostico.sql`.
-- Agentes por etapa em `stage_ai_config`: **Novo lead = SDR** (qualifica segmento, faturamento,
-  dor, urgência, decisor) e **Qualificado = Closer** (IA: pede e-mail e passa ao especialista, sem cobrança;
-  Marketing: agenda a reunião gratuita e pede e-mail).
+- **Frente única (desde 10/12/2026): melhoria e automação de processos.** Prompts em
+  `supabase/manual/20261210_agente_automacao_processos.sql`.
+- Agentes por etapa em `stage_ai_config`: **Novo lead = SDR** (qualifica segmento, processo e tamanho do problema,
+  sistemas, urgência, decisor; quem pede marketing é avisado que a DG não oferece mais) e **Qualificado = Closer**
+  (explica o início do trabalho, pede e-mail e site; o especialista continua pelo WhatsApp, sem horário e sem valores).
   Atenção: ligar/desligar a IA da etapa pela UI **sobrescreve o prompt com o padrão** — reaplicar.
   Manter `notify_team = false` nas etapas de IA (true causa handoff imediato).
 - Correções já feitas (PR #1): `sourceLabel` duplicado, `messageId` deve ser o UUID interno,
