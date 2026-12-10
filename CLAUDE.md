@@ -89,28 +89,28 @@ O Carlos continua respondendo pelo celular no mesmo número; a IA atende site e 
 - Risco inerente da API não oficial: banimento. Evitar disparos em massa e mensagens a quem não escreveu primeiro.
 - PRs: #6 (pausa por humano), #7 (negócio existente + áudio), #8 (sincroniza áudio via base64). Todos mergeados.
 
-### 1c. Agente SDR/Closer com duas frentes: IA e Marketing & Growth (no ar desde 04/11/2026)
-Fase 1: **um funil só**; a triagem entre as frentes fica no prompt do SDR. Sem mudança de código, funis ou etapas.
-- Fonte dos textos: `supabase/manual/20261127_agente_sem_diagnostico.sql` (rodar de novo se alguém ligar/desligar
+### 1c. Agente SDR/Closer: melhoria e automação de processos (no ar desde 10/12/2026)
+Frente única, **um funil só**. Sem mudança de código, funis ou etapas.
+- Fonte dos textos: `supabase/manual/20261210_agente_automacao_processos.sql` (rodar de novo se alguém ligar/desligar
   a IA da etapa pela UI, que sobrescreve o prompt). Aplicado por SQL no board `0e9b00f7-…` (etapas Novo lead e Qualificado).
-- **IA** (desde 27/11/2026): faturamento > R$ 70 mil/mês; sem horário e sem pagamento; com o e-mail, o especialista dá continuidade.
-- **Marketing**: investimento mínimo R$ 2.500/mês (gestão R$ 800–1.000 + verba de anúncios a partir de ~R$ 1.500, paga ao
-  Google/Meta). O SDR ancora o valor ANTES de oferecer a reunião; o Closer reconfirma uma vez. Porta de entrada:
-  reunião estratégica **gratuita** de 30 min, sem Pix. Lead de IA abaixo de R$ 70 mil é perguntado se quer a trilha de Marketing.
-  Lead sem perfil (inclusive Marketing abaixo de R$ 2.500/mês): encerrar com educação, sem desconto.
-- Horários fixos (Brasília): ter e qua 10h/14h/16h; qui 10h. Sem emojis em nenhuma mensagem (decisão do Carlos).
+  Conferir no banco depois de aplicar: em 10/12 descobrimos que o roteiro de 27/11 nunca tinha sido aplicado.
+- Decisões do Carlos (10/12): sem corte de faturamento; o agente **nunca fala de valores** (prazo e investimento saem do
+  especialista depois do diagnóstico); pode citar o diagnóstico de processos e o teste de até 30 dias; próximo passo =
+  e-mail + especialista continua pelo WhatsApp (sem horários). Quem pede marketing/anúncios/site: avisar que a DG não
+  oferece mais e perguntar se há processo interno; senão encerrar. Sem Pix, sem emojis.
+- Lead sem perfil (critérios "Para quem não é" do site): ferramenta pronta sem olhar processo, sem acesso a dados/pessoas,
+  automação sem supervisão humana, pessoa física, emprego, fornecedor. Encerrar com educação, sem desconto.
 - Settings atuais: handoff `falar com humano`, `atendente`, `pessoa real`; delay 20s; **max_messages SDR 16 e Closer 30**.
   **Armadilha:** `max_messages_per_conversation` conta TODAS as mensagens da IA na conversa (`agent.service.ts:408`), não por etapa.
   O Closer com 8 dava handoff imediato ("Limite de mensagens atingido") ao receber o lead; por isso o limite do Closer
   precisa ser maior que o do SDR.
-- Critérios de avanço valem para as duas frentes (o `stage-evaluator` exige todos `met=true`); não criar critérios por frente.
-- **Testes de 04/11 (WhatsApp real):** perfil Marketing aprovado de ponta a ponta (triagem, âncora de orçamento, horário,
-  reconfirmação, e-mail; negócio foi para "Diagnóstico agendado"; nenhum emoji, nenhum Pix).
-  **Falta testar:** (1) fábrica de IA com R$ 400 mil/mês → e-mail e passagem ao especialista, sem Pix (roteiro de 27/11); (3) loja com R$ 800/mês de anúncios →
-  encerramento educado; (4) empresa faturando R$ 50 mil/mês → oferta da trilha de Marketing.
-  Também falta testar handoff por "quero falar com um atendente" e a primeira mensagem vaga (pergunta de triagem).
-- Limitação conhecida: depois de "Diagnóstico agendado" não há IA; mensagens do lead (ex.: link do Instagram) ficam sem
-  resposta e o Carlos não é avisado (ver pendência 4). Lead de Marketing cai numa etapa com nome da frente de IA (fase 2).
+- Critérios: SDR 5 (processo identificado, dor clara, 90 dias, decisor, aceitou continuidade); Closer 2 (aceitou, e-mail).
+  O `stage-evaluator` exige todos `met=true`.
+- **Falta testar (roteiro de 10/12):** lead com processo claro (ex.: lançamento de notas) até o e-mail; primeira mensagem
+  vaga; pedido de preço (não pode dizer valor); lead pedindo anúncios/Instagram (aviso e encerramento); handoff
+  "quero falar com um atendente".
+- Limitação conhecida: depois de "Diagnóstico agendado" não há IA; mensagens do lead ficam sem resposta e o Carlos
+  não é avisado (ver pendência 4).
 
 ## 2. Instagram orgânico automático (projeto separado)
 Não faz mais parte do CRM. Vive em https://github.com/DGGrowth/instagram-autopost
@@ -130,10 +130,8 @@ O CRM não compartilha código, banco nem credenciais com ele.
 2c. Monitorar o tamanho do schema `evolution` no Supabase (free ~500 MB; mensagens agora são salvas).
 3. Ativar faturamento do Gemini (Google AI Studio) para estabilidade; depois testar modelo maior.
 4. Aviso de lead qualificado para o Carlos: Telegram (já suportado no CRM) ou WhatsApp (exige código).
-4b. Fase 2 das duas frentes: dois funis (IA e Marketing). O `stage-evaluator` só avança para a próxima etapa do mesmo funil;
-   precisa rotear o negócio para o funil da frente identificada (e etiquetar o segmento).
-4c. **Amanhã (05/11):** terminar os testes da seção 1c (perfis 1, 3 e 4, handoff e triagem) com números diferentes e
-   ler as conversas no banco (`messaging_messages`, `ai_conversation_log`). A conversa de teste da Vivian
-   (`6993009d-…`, deal `55dfeb78-…`) ficou em "Diagnóstico agendado" e pode ser apagada. Decidir se commita
-   `supabase/manual/20261104_agente_dois_segmentos.sql` (já com emoji e handoff corrigidos; já com max_messages 16/30).
+4b. ~~Fase 2 das duas frentes~~ — cancelada em 10/12/2026: a DG deixou o marketing; frente única.
+4c. Testar o roteiro de 10/12 (lista na seção 1c) e ler as conversas no banco (`messaging_messages`, `ai_conversation_log`).
+   A conversa de teste da Vivian (`6993009d-…`, deal `55dfeb78-…`) ficou em "Diagnóstico agendado" e pode ser apagada.
+   Os scripts de 04/11 e 27/11 em `supabase/manual/` estão obsoletos (decidir se apaga ou commita como histórico).
 5. Ajustes finos do agente que a UI não expõe (palavras de handoff, delay, máx. mensagens) via SQL.
