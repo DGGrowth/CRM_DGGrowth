@@ -174,6 +174,43 @@ function phoneVariants(phone: string): string[] {
   return [...variants];
 }
 
+// =============================================================================
+// NÚMEROS DE TESTE (#reiniciar)
+// =============================================================================
+
+// Comando que um número de teste manda para começar do zero como lead novo.
+const RESET_COMMAND = "#reiniciar";
+
+/**
+ * Números de teste do canal, em messaging_channels.settings.testPhones
+ * (ex.: ["+5515999999999"]). Ficam só no banco: o repositório é público.
+ */
+function getTestPhones(settings: Record<string, unknown> | null | undefined): Set<string> {
+  const raw = settings?.testPhones;
+  const list = Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+  return new Set(list.flatMap((p) => phoneVariants(p.startsWith("+") ? p : `+${p.replace(/\D/g, "")}`)));
+}
+
+/** Envia um texto pela Evolution. Falha só gera log. */
+async function sendEvolutionText(
+  credentials: Record<string, string>,
+  phone: string,
+  text: string
+): Promise<void> {
+  const { serverUrl, apiKey, instanceName } = credentials;
+  if (!serverUrl || !apiKey || !instanceName) return;
+  try {
+    const res = await fetch(`${serverUrl}/message/sendText/${encodeURIComponent(instanceName)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: apiKey },
+      body: JSON.stringify({ number: phone.replace(/\D/g, ""), text }),
+    });
+    if (!res.ok) console.error(`[Evolution] sendText failed: ${res.status}`);
+  } catch (error) {
+    console.error("[Evolution] sendText error:", error);
+  }
+}
+
 /**
  * Extract text preview from Evolution API message by messageType.
  * Used only for last_message_preview (string field).
@@ -477,7 +514,7 @@ Deno.serve(async (req) => {
   // Fetch channel by ID (not by instance name — avoids attacker-controlled lookup)
   const { data: channel, error: channelErr } = await supabase
     .from("messaging_channels")
-    .select("id, organization_id, business_unit_id, external_identifier, status, credentials")
+    .select("id, organization_id, business_unit_id, external_identifier, status, credentials, settings")
     .eq("id", channelId)
     .in("status", ["connected", "active"])
     .maybeSingle();
@@ -547,6 +584,7 @@ async function handleMessagesUpsert(
     business_unit_id: string;
     external_identifier: string;
     credentials: Record<string, string>;
+    settings?: Record<string, unknown> | null;
   },
   payload: EvolutionUpsertPayload
 ) {
@@ -568,6 +606,31 @@ async function handleMessagesUpsert(
     return;
   }
   const variants = phoneVariants(phone);
+
+  // Número de teste: "#reiniciar" apaga a conversa e o negócio para começar do zero
+  const testPhones = getTestPhones(channel.settings);
+  const isTestPhone = variants.some((v) => testPhones.has(v));
+  if (isTestPhone && !isFromMe) {
+    const text = extractMessageText(data).trim().toLowerCase();
+    if (text === RESET_COMMAND) {
+      const { data: result, error: resetErr } = await supabase.rpc("reset_test_contact", {
+        p_channel_id: channel.id,
+        p_phones: variants,
+      });
+      if (resetErr) {
+        console.error("[Evolution] reset_test_contact failed:", resetErr);
+        await sendEvolutionText(channel.credentials, phone, "Não consegui reiniciar o teste. Veja os logs do webhook.");
+        return;
+      }
+      console.log("[Evolution] Test contact reset:", result);
+      await sendEvolutionText(
+        channel.credentials,
+        phone,
+        "Teste reiniciado. Sua próxima mensagem começa como um lead novo."
+      );
+      return;
+    }
+  }
 
   const externalMessageId = data.key.id;
   const { contentType, content } = extractMessageContent(data);
@@ -620,6 +683,10 @@ async function handleMessagesUpsert(
       if (lidSaveErr) console.error("[Evolution] Failed to save whatsapp_lid:", lidSaveErr);
     }
   } else {
+    // Número de teste sem conversa: mensagem enviada pela DG (ex.: a confirmação do
+    // #reiniciar) não cria conversa pausada, senão o próximo teste nasceria sem IA.
+    if (isFromMe && isTestPhone) return;
+
     // Find or create contact
     const { data: existingContact, error: contactLookupErr } = await supabase
       .from("contacts")
