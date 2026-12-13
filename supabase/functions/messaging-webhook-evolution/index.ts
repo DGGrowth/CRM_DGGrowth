@@ -191,6 +191,17 @@ function getTestPhones(settings: Record<string, unknown> | null | undefined): Se
   return new Set(list.flatMap((p) => phoneVariants(p.startsWith("+") ? p : `+${p.replace(/\D/g, "")}`)));
 }
 
+/**
+ * Números da equipe que recebem os avisos do CRM (lead qualificado, pedido de humano),
+ * em messaging_channels.settings.notifyPhones. O eco desses avisos (fromMe) não pode
+ * virar conversa nem pausar a IA de uma conversa de teste com o mesmo número.
+ */
+function getNotifyPhones(settings: Record<string, unknown> | null | undefined): Set<string> {
+  const raw = settings?.notifyPhones;
+  const list = Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+  return new Set(list.flatMap((p) => phoneVariants(`+${p.replace(/\D/g, "")}`)));
+}
+
 /** Envia um texto pela Evolution. Falha só gera log. */
 async function sendEvolutionText(
   credentials: Record<string, string>,
@@ -610,6 +621,8 @@ async function handleMessagesUpsert(
   // Número de teste: "#reiniciar" apaga a conversa e o negócio para começar do zero
   const testPhones = getTestPhones(channel.settings);
   const isTestPhone = variants.some((v) => testPhones.has(v));
+  const notifyPhones = getNotifyPhones(channel.settings);
+  const isNotifyPhone = variants.some((v) => notifyPhones.has(v));
   if (isTestPhone && !isFromMe) {
     const text = extractMessageText(data).trim().toLowerCase();
     if (text === RESET_COMMAND) {
@@ -685,7 +698,8 @@ async function handleMessagesUpsert(
   } else {
     // Número de teste sem conversa: mensagem enviada pela DG (ex.: a confirmação do
     // #reiniciar) não cria conversa pausada, senão o próximo teste nasceria sem IA.
-    if (isFromMe && isTestPhone) return;
+    // Número da equipe: o eco dos avisos do CRM também não vira conversa.
+    if (isFromMe && (isTestPhone || isNotifyPhone)) return;
 
     // Find or create contact
     const { data: existingContact, error: contactLookupErr } = await supabase
@@ -796,6 +810,9 @@ async function handleMessagesUpsert(
       .eq("id", conversationId);
     return;
   }
+
+  // Eco de aviso do CRM para a equipe (não é resposta ao lead): não grava nem pausa a IA
+  if (isFromMe && isNotifyPhone) return;
 
   // Insert message (inbound or outbound from WhatsApp app)
   // Preserve real content type instead of always saving as 'text'
