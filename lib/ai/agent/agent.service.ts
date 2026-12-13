@@ -462,6 +462,18 @@ export async function processIncomingMessage(
     await new Promise<void>((r) => setTimeout(r, config.settings.response_delay_seconds * 1000));
   }
 
+  // 8.6. Lead mandou outra mensagem durante a espera: só a execução da última responde
+  // (o histórico já inclui as anteriores), senão o lead recebe respostas duplicadas.
+  if (messageId && (await hasNewerInboundMessage(supabase, conversationId, messageId))) {
+    return {
+      success: true,
+      decision: {
+        action: 'skipped',
+        reason: 'Mensagem mais nova do lead chegou; a resposta sai na última',
+      },
+    };
+  }
+
   // 9. Gerar resposta usando configuração de AI do banco
   const decision = await generateResponse({
     context,
@@ -845,6 +857,24 @@ async function sendAIResponse(params: {
       },
     };
   }
+}
+
+/** true quando a última mensagem recebida na conversa não é a que disparou esta execução. */
+async function hasNewerInboundMessage(
+  supabase: SupabaseClient,
+  conversationId: string,
+  messageId: string,
+): Promise<boolean> {
+  const { data: latest, error } = await supabase
+    .from('messaging_messages')
+    .select('id')
+    .eq('conversation_id', conversationId)
+    .eq('direction', 'inbound')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error || !latest) return false;
+  return latest.id !== messageId;
 }
 
 // =============================================================================
