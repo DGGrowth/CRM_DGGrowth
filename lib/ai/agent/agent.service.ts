@@ -15,7 +15,7 @@ import { checkRateLimit, recordRateCall } from './rate-limiter';
 import { checkTokenBudget } from './token-budget';
 import { buildLeadContext, formatContextForPrompt } from './context-builder';
 import { getChannelRouter } from '@/lib/messaging/channel-router.service';
-import { evaluateStageAdvancement } from './stage-evaluator';
+import { evaluateStageAdvancement, type StageAdvancementEvaluation } from './stage-evaluator';
 import { extractAndUpdateBANT } from '../extraction/extraction.service';
 import {
   buildConversationalPromptFromPatterns,
@@ -33,6 +33,10 @@ import type {
  * um prompt próprio em organization_settings.ai_base_system_prompt.
  * Edite via Settings > IA > Prompt Base para customizar por organização.
  */
+/** Resposta ao lead no handoff quando a etapa não define settings.handoff_message. */
+const DEFAULT_HANDOFF_MESSAGE =
+  'Certo, já avisei a nossa equipe. Uma pessoa vai continuar o atendimento com você por aqui em breve.';
+
 const DEFAULT_BASE_SYSTEM_PROMPT = `Você é um assistente de vendas profissional.
 Seu objetivo é ajudar leads a avançar no funil de vendas de forma natural e consultiva.
 
@@ -406,7 +410,7 @@ export async function processIncomingMessage(
 
   // 6. Verificar limite de mensagens
   if (context.stats.ai_messages_count >= config.settings.max_messages_per_conversation) {
-    const handoffDecision = await handleHandoff(supabase, conversationId, organizationId, context, 'Limite de mensagens atingido', incomingMessage);
+    const handoffDecision = await handleHandoff(supabase, conversationId, organizationId, context, 'Limite de mensagens atingido', incomingMessage, { stageConfig: config, simulationMode: params.simulationMode });
     await logAIInteraction({ supabase, organizationId, conversationId, messageId, stageId: deal.stage_id, context, decision: handoffDecision });
     return { success: true, decision: handoffDecision };
   }
@@ -419,8 +423,9 @@ export async function processIncomingMessage(
       conversationId,
       organizationId,
       context,
-      `Keyword de handoff detectada: "${handoffKeyword}"`,
+      `Lead pediu atendimento humano ("${handoffKeyword}")`,
       incomingMessage,
+      { stageConfig: config, simulationMode: params.simulationMode },
     );
     await logAIInteraction({ supabase, organizationId, conversationId, messageId, stageId: deal.stage_id, context, decision: handoffDecision });
     return { success: true, decision: handoffDecision };
@@ -435,6 +440,7 @@ export async function processIncomingMessage(
       context,
       'Estágio configurado para notificar equipe (notify_team)',
       incomingMessage,
+      { stageConfig: config, simulationMode: params.simulationMode },
     );
     await logAIInteraction({ supabase, organizationId, conversationId, messageId, stageId: deal.stage_id, context, decision: handoffDecision });
     return { success: true, decision: handoffDecision };
@@ -454,6 +460,18 @@ export async function processIncomingMessage(
   // 8.5. Aplicar delay de resposta (simula tempo humano de digitação)
   if (config.settings.response_delay_seconds > 0) {
     await new Promise<void>((r) => setTimeout(r, config.settings.response_delay_seconds * 1000));
+  }
+
+  // 8.6. Lead mandou outra mensagem durante a espera: só a execução da última responde
+  // (o histórico já inclui as anteriores), senão o lead recebe respostas duplicadas.
+  if (messageId && (await hasNewerInboundMessage(supabase, conversationId, messageId))) {
+    return {
+      success: true,
+      decision: {
+        action: 'skipped',
+        reason: 'Mensagem mais nova do lead chegou; a resposta sai na última',
+      },
+    };
   }
 
   // 9. Gerar resposta usando configuração de AI do banco
@@ -539,6 +557,25 @@ export async function processIncomingMessage(
         console.log('[AIAgent] Deal advanced to stage:', newStageId);
       } else if (evalResult.requiresConfirmation && evalResult.pendingAdvanceId) {
         console.log('[AIAgent] Stage advancement requires HITL confirmation:', evalResult.pendingAdvanceId);
+      }
+
+      // Avisa o time na hora em que a IA qualifica o lead (ou pede confirmação),
+      // para o vendedor assumir enquanto o lead ainda está na conversa.
+      if (
+        !params.simulationMode &&
+        evalResult.evaluation &&
+        (evalResult.advanced || evalResult.requiresConfirmation)
+      ) {
+        await notifyStageAdvance({
+          supabase,
+          organizationId,
+          conversationId,
+          context,
+          toStageName:
+            evalResult.newStageName ?? evalResult.suggestion?.targetStageName ?? 'Próxima etapa',
+          pendingConfirmation: !evalResult.advanced,
+          evaluation: evalResult.evaluation,
+        });
       }
     }
 
@@ -822,6 +859,24 @@ async function sendAIResponse(params: {
   }
 }
 
+/** true quando a última mensagem recebida na conversa não é a que disparou esta execução. */
+async function hasNewerInboundMessage(
+  supabase: SupabaseClient,
+  conversationId: string,
+  messageId: string,
+): Promise<boolean> {
+  const { data: latest, error } = await supabase
+    .from('messaging_messages')
+    .select('id')
+    .eq('conversation_id', conversationId)
+    .eq('direction', 'inbound')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error || !latest) return false;
+  return latest.id !== messageId;
+}
+
 // =============================================================================
 // Handoff
 // =============================================================================
@@ -833,6 +888,7 @@ async function handleHandoff(
   context: LeadContext,
   reason: string,
   lastMessage?: string,
+  options: { stageConfig?: StageAIConfig; simulationMode?: boolean } = {},
 ): Promise<AgentDecision> {
   const now = new Date().toISOString();
 
@@ -845,7 +901,8 @@ async function handleHandoff(
 
   const existingMetadata = (existing?.metadata as Record<string, unknown>) ?? {};
 
-  // Atualizar conversa para marcar handoff pendente
+  // Marca o handoff e pausa a IA: a partir daqui quem responde é a equipe
+  // (sem isso, a próxima mensagem do lead voltava para a IA).
   await supabase
     .from('messaging_conversations')
     .update({
@@ -854,9 +911,43 @@ async function handleHandoff(
         ai_handoff_pending: true,
         ai_handoff_reason: reason,
         ai_handoff_at: now,
+        ai_paused: true,
+        ai_paused_reason: 'handoff',
+        ai_paused_at: now,
       },
     })
     .eq('id', conversationId);
+
+  // Avisa o lead de que uma pessoa vai continuar, em vez de deixá-lo sem resposta
+  const handoffReply =
+    options.stageConfig?.settings?.handoff_message?.trim() || DEFAULT_HANDOFF_MESSAGE;
+  const replyResult = await sendAIResponse({
+    supabase,
+    conversationId,
+    response: handoffReply,
+    simulationMode: options.simulationMode,
+  });
+  if (!replyResult.success) {
+    console.error('[AIAgent] Failed to send handoff reply to lead:', replyResult.error);
+  }
+
+  // Aviso para a equipe pelo WhatsApp (números em messaging_channels.settings.notifyPhones)
+  if (!options.simulationMode) {
+    const { sendWhatsAppTeamAlert, formatHandoffAlert } = await import('@/lib/notifications/whatsapp-alert');
+    await sendWhatsAppTeamAlert({
+      supabase,
+      conversationId,
+      text: formatHandoffAlert({
+        contactName: context.contact?.name ?? 'Lead',
+        contactPhone: context.contact?.phone,
+        stageName: context.stage.name,
+        reason,
+        lastMessage,
+        appUrl: process.env.NEXT_PUBLIC_APP_URL,
+        dealId: context.deal?.id,
+      }),
+    });
+  }
 
   // Log handoff as deal activity
   if (context.deal?.id) {
@@ -936,6 +1027,66 @@ async function handleHandoff(
     action: 'handoff',
     reason,
   };
+}
+
+/**
+ * Avisa a equipe de que a IA qualificou o lead, com o resumo da avaliação:
+ * pelo WhatsApp (settings.notifyPhones do canal) e pelo Telegram, se configurados.
+ * Nunca lança erro: falha no aviso não pode atrapalhar a resposta ao lead.
+ */
+async function notifyStageAdvance(params: {
+  supabase: SupabaseClient;
+  organizationId: string;
+  conversationId: string;
+  context: LeadContext;
+  toStageName: string;
+  pendingConfirmation: boolean;
+  evaluation: StageAdvancementEvaluation;
+}): Promise<void> {
+  const { supabase, organizationId, conversationId, context, toStageName, pendingConfirmation, evaluation } = params;
+  const evidence = evaluation.criteriaEvaluation.map((c) => ({ criterion: c.criterion, evidence: c.evidence }));
+
+  const { sendWhatsAppTeamAlert, formatStageAdvanceAlert } = await import('@/lib/notifications/whatsapp-alert');
+  await sendWhatsAppTeamAlert({
+    supabase,
+    conversationId,
+    text: formatStageAdvanceAlert({
+      contactName: context.contact?.name ?? 'Lead',
+      contactPhone: context.contact?.phone,
+      toStageName,
+      pendingConfirmation,
+      reasoning: evaluation.reasoning,
+      evidence,
+      appUrl: process.env.NEXT_PUBLIC_APP_URL,
+      dealId: context.deal?.id,
+    }),
+  });
+
+  try {
+    const { data: orgTelegram } = await supabase
+      .from('organization_settings')
+      .select('telegram_bot_token, telegram_chat_id')
+      .eq('organization_id', organizationId)
+      .maybeSingle();
+
+    if (!orgTelegram?.telegram_bot_token || !orgTelegram?.telegram_chat_id) return;
+
+    const { sendTelegramMessage, formatStageAdvanceMessage } = await import('@/lib/notifications/telegram');
+    const message = formatStageAdvanceMessage({
+      contactName: context.contact?.name ?? 'Lead',
+      contactPhone: context.contact?.phone,
+      fromStageName: context.stage.name,
+      toStageName,
+      pendingConfirmation,
+      reasoning: evaluation.reasoning,
+      evidence,
+      appUrl: process.env.NEXT_PUBLIC_APP_URL,
+      dealId: context.deal?.id,
+    });
+    await sendTelegramMessage(orgTelegram.telegram_bot_token, orgTelegram.telegram_chat_id, message);
+  } catch (err) {
+    console.error('[AIAgent] Failed to send Telegram stage-advance notification:', err);
+  }
 }
 
 // =============================================================================

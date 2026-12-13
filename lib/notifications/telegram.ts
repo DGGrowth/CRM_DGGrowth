@@ -112,3 +112,56 @@ export function formatHandoffMessage({
   }
   return lines.join('\n');
 }
+
+interface StageAdvanceMessageParams {
+  contactName: string;
+  contactPhone?: string | null;
+  fromStageName: string;
+  toStageName: string;
+  /** true = avanço aguardando confirmação no CRM (HITL); false = já avançou. */
+  pendingConfirmation: boolean;
+  reasoning: string;
+  evidence: Array<{ criterion: string; evidence: string }>;
+  appUrl?: string;
+  dealId?: string;
+}
+
+/**
+ * Aviso de lead que a IA qualificou (ou quase qualificou) para o time assumir.
+ * Inclui o resumo da avaliação para o vendedor não precisar reler a conversa.
+ */
+export function formatStageAdvanceMessage({
+  contactName,
+  contactPhone,
+  fromStageName,
+  toStageName,
+  pendingConfirmation,
+  reasoning,
+  evidence,
+  appUrl,
+  dealId,
+}: StageAdvanceMessageParams): string {
+  const title = pendingConfirmation
+    ? `🟡 <b>Lead possivelmente qualificado: confirme no CRM</b>`
+    : `✅ <b>Lead qualificado pela IA: assuma a conversa</b>`;
+  const lines = [
+    title,
+    ``,
+    `👤 <b>Contato:</b> ${escapeHtml(contactName)}${contactPhone ? ` (${escapeHtml(contactPhone)})` : ''}`,
+    `📍 <b>Etapa:</b> ${escapeHtml(fromStageName)} → ${escapeHtml(toStageName)}`,
+    ``,
+    `📝 <b>Resumo:</b> ${escapeHtml(reasoning.slice(0, 600))}`,
+  ];
+  const items = evidence.filter((e) => e.evidence?.trim()).slice(0, 6);
+  if (items.length > 0) {
+    lines.push(``);
+    for (const item of items) {
+      lines.push(`• <b>${escapeHtml(item.criterion.slice(0, 80))}:</b> ${escapeHtml(item.evidence.slice(0, 200))}`);
+    }
+  }
+  if (appUrl && dealId) {
+    lines.push(``);
+    lines.push(`🔗 <a href="${appUrl}/deals/${dealId}">Abrir no CRM</a>`);
+  }
+  return lines.join('\n');
+}

@@ -29,17 +29,36 @@ interface EvolutionMessageKey {
   remoteJid: string;
   id: string;
   fromMe: boolean;
+  /** Evolution v2.3+: número real (…@s.whatsapp.net) quando remoteJid vem como …@lid. */
+  remoteJidAlt?: string;
+  senderPn?: string;
+}
+
+/** Dados de anúncio "Click to WhatsApp" (só vêm quando a Meta/WhatsApp os repassam). */
+interface EvolutionContextInfo {
+  externalAdReply?: {
+    title?: string;
+    body?: string;
+    sourceId?: string;
+    sourceUrl?: string;
+    sourceType?: string;
+    ctwaClid?: string;
+  };
+  entryPointConversionSource?: string;
+  entryPointConversionApp?: string;
 }
 
 interface EvolutionMessageContent {
   conversation?: string;
-  extendedTextMessage?: { text?: string };
+  extendedTextMessage?: { text?: string; contextInfo?: EvolutionContextInfo };
   imageMessage?: { caption?: string };
   audioMessage?: Record<string, unknown>;
   videoMessage?: { caption?: string };
   documentMessage?: { fileName?: string };
   stickerMessage?: Record<string, unknown>;
   locationMessage?: { degreesLatitude?: number; degreesLongitude?: number };
+  /** Mídia em base64, enviada quando o webhook da instância tem base64 ligado. */
+  base64?: string;
 }
 
 interface EvolutionMessageData {
@@ -49,6 +68,7 @@ interface EvolutionMessageData {
   message?: EvolutionMessageContent;
   messageType?: string;
   messageTimestamp?: number;
+  contextInfo?: EvolutionContextInfo;
 }
 
 interface EvolutionUpdateData {
@@ -57,7 +77,7 @@ interface EvolutionUpdateData {
 }
 
 interface EvolutionUpsertPayload {
-  event: "messages.upsert";
+  event: "messages.upsert" | "send.message";
   instance: string;
   data: EvolutionMessageData;
 }
@@ -113,16 +133,93 @@ function getApiKeyFromRequest(req: Request): string {
  * Handles @s.whatsapp.net and @lid suffixes.
  * Falls back to senderPn when @lid is detected (Evolution bug).
  */
-function normalizeRemoteJid(remoteJid: string, senderPn?: string): string | null {
-  if (!remoteJid) return null;
-  // @lid bug: Evolution às vezes retorna lid em vez do número real
-  if (remoteJid.includes("@lid") && senderPn) {
-    const digits = senderPn.replace(/\D/g, "");
+function normalizeRemoteJid(data: EvolutionMessageData): { phone: string | null; lid: string | null } {
+  const remoteJid = data.key.remoteJid;
+  if (!remoteJid) return { phone: null, lid: null };
+
+  const toPhone = (jid: string) => {
+    const digits = jid.split("@")[0].split(":")[0].replace(/\D/g, "");
     return digits ? `+${digits}` : null;
+  };
+
+  if (remoteJid.includes("@lid")) {
+    // Identificador novo do WhatsApp: o número real vem em remoteJidAlt (v2.3+) ou senderPn.
+    const alt = [data.key.remoteJidAlt, data.key.senderPn, data.senderPn].find(
+      (j) => j && !j.includes("@lid") && /\d/.test(j)
+    );
+    // Sem número real, usa os dígitos do lid (comportamento antigo); a busca por
+    // metadata.whatsapp_lid ainda acha a conversa original se ela já guardou o lid.
+    return { phone: toPhone(alt ?? remoteJid), lid: remoteJid };
   }
-  const phone = remoteJid.split("@")[0];
+
+  return { phone: toPhone(remoteJid), lid: null };
+}
+
+/**
+ * Variações do mesmo celular brasileiro: o WhatsApp às vezes entrega o número
+ * sem o nono dígito (+55 DD 8 dígitos) e às vezes com ele (+55 DD 9 + 8 dígitos).
+ */
+function phoneVariants(phone: string): string[] {
   const digits = phone.replace(/\D/g, "");
-  return digits ? `+${digits}` : null;
+  const variants = new Set([phone]);
+  if (digits.startsWith("55")) {
+    const ddd = digits.slice(2, 4);
+    const local = digits.slice(4);
+    if (local.length === 9 && local.startsWith("9")) {
+      variants.add(`+55${ddd}${local.slice(1)}`);
+    } else if (local.length === 8 && /^[6-9]/.test(local)) {
+      variants.add(`+55${ddd}9${local}`);
+    }
+  }
+  return [...variants];
+}
+
+// =============================================================================
+// NÚMEROS DE TESTE (#reiniciar)
+// =============================================================================
+
+// Comando que um número de teste manda para começar do zero como lead novo.
+const RESET_COMMAND = "#reiniciar";
+
+/**
+ * Números de teste do canal, em messaging_channels.settings.testPhones
+ * (ex.: ["+5515999999999"]). Ficam só no banco: o repositório é público.
+ */
+function getTestPhones(settings: Record<string, unknown> | null | undefined): Set<string> {
+  const raw = settings?.testPhones;
+  const list = Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+  return new Set(list.flatMap((p) => phoneVariants(p.startsWith("+") ? p : `+${p.replace(/\D/g, "")}`)));
+}
+
+/**
+ * Números da equipe que recebem os avisos do CRM (lead qualificado, pedido de humano),
+ * em messaging_channels.settings.notifyPhones. O eco desses avisos (fromMe) não pode
+ * virar conversa nem pausar a IA de uma conversa de teste com o mesmo número.
+ */
+function getNotifyPhones(settings: Record<string, unknown> | null | undefined): Set<string> {
+  const raw = settings?.notifyPhones;
+  const list = Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+  return new Set(list.flatMap((p) => phoneVariants(`+${p.replace(/\D/g, "")}`)));
+}
+
+/** Envia um texto pela Evolution. Falha só gera log. */
+async function sendEvolutionText(
+  credentials: Record<string, string>,
+  phone: string,
+  text: string
+): Promise<void> {
+  const { serverUrl, apiKey, instanceName } = credentials;
+  if (!serverUrl || !apiKey || !instanceName) return;
+  try {
+    const res = await fetch(`${serverUrl}/message/sendText/${encodeURIComponent(instanceName)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: apiKey },
+      body: JSON.stringify({ number: phone.replace(/\D/g, ""), text }),
+    });
+    if (!res.ok) console.error(`[Evolution] sendText failed: ${res.status}`);
+  } catch (error) {
+    console.error("[Evolution] sendText error:", error);
+  }
 }
 
 /**
@@ -155,6 +252,34 @@ function extractMessageText(data: EvolutionMessageData): string {
     }
     default:
       return "[mensagem]";
+  }
+}
+
+/**
+ * Origem de anúncio (Click to WhatsApp). Duas fontes, ambas opcionais:
+ * 1) código do anúncio na mensagem pré-preenchida, ex.: "[A1]" (A + número);
+ * 2) externalAdReply/ctwaClid no contextInfo, se a Meta repassar.
+ * Retorna null quando não há nenhuma pista de anúncio.
+ */
+function extractAdAttribution(data: EvolutionMessageData): Record<string, string> | null {
+  // Nunca pode derrubar o recebimento da mensagem: qualquer erro vira "sem origem".
+  try {
+    const text = extractMessageText(data);
+    const codeMatch = text.match(/\[(A\d{1,3})\]/i);
+    const ctx = data.contextInfo ?? data.message?.extendedTextMessage?.contextInfo;
+    const ad = ctx?.externalAdReply;
+
+    const result: Record<string, string> = {};
+    if (codeMatch) result.ad_code = codeMatch[1].toUpperCase();
+    if (ad?.sourceId) result.ad_source_id = String(ad.sourceId);
+    if (ad?.ctwaClid) result.ctwa_clid = String(ad.ctwaClid);
+    if (ad?.sourceUrl) result.ad_source_url = String(ad.sourceUrl);
+    if (ad?.title) result.ad_title = String(ad.title);
+
+    return Object.keys(result).length > 0 ? result : null;
+  } catch (error) {
+    console.error("[Evolution] extractAdAttribution error:", error);
+    return null;
   }
 }
 
@@ -311,6 +436,7 @@ async function triggerAIProcessing(params: {
   organizationId: string;
   messageText: string;
   messageId?: string;
+  audio?: { base64: string; mimeType: string };
 }): Promise<void> {
   const appUrl = Deno.env.get("APP_URL") || Deno.env.get("CRM_APP_URL") || "http://localhost:3000";
   const internalSecret = Deno.env.get("INTERNAL_API_SECRET");
@@ -334,6 +460,7 @@ async function triggerAIProcessing(params: {
         organizationId: params.organizationId,
         messageText: params.messageText,
         messageId: params.messageId,
+        ...(params.audio ? { audio: params.audio } : {}),
       }),
     });
 
@@ -398,7 +525,7 @@ Deno.serve(async (req) => {
   // Fetch channel by ID (not by instance name — avoids attacker-controlled lookup)
   const { data: channel, error: channelErr } = await supabase
     .from("messaging_channels")
-    .select("id, organization_id, business_unit_id, external_identifier, status, credentials")
+    .select("id, organization_id, business_unit_id, external_identifier, status, credentials, settings")
     .eq("id", channelId)
     .in("status", ["connected", "active"])
     .maybeSingle();
@@ -431,7 +558,10 @@ Deno.serve(async (req) => {
   const eventNorm = payload.event?.toLowerCase().replace(/_/g, ".");
 
   try {
-    if (eventNorm === "messages.upsert") {
+    if (eventNorm === "messages.upsert" || eventNorm === "send.message") {
+      // send.message = mensagem enviada pela API da Evolution (IA do CRM, prospecção ou outro
+      // script). Mesmo formato do upsert com fromMe=true: ecos do CRM são reconhecidos em
+      // claimCrmSentMessage; os demais pausam a IA da conversa ou criam a conversa já pausada.
       await handleMessagesUpsert(supabase, channel, payload as EvolutionUpsertPayload);
     } else if (eventNorm === "messages.update") {
       await handleMessagesUpdate(supabase, channel, payload as EvolutionUpdatePayload);
@@ -464,6 +594,8 @@ async function handleMessagesUpsert(
     organization_id: string;
     business_unit_id: string;
     external_identifier: string;
+    credentials: Record<string, string>;
+    settings?: Record<string, unknown> | null;
   },
   payload: EvolutionUpsertPayload
 ) {
@@ -478,11 +610,39 @@ async function handleMessagesUpsert(
   const isFromMe = data.key.fromMe === true;
   const direction = isFromMe ? "outbound" : "inbound";
 
-  // Pass senderPn for @lid fallback (Evolution bug workaround)
-  const phone = normalizeRemoteJid(remoteJid, data.senderPn);
+  // @lid: o número real vem em key.remoteJidAlt / senderPn (ver normalizeRemoteJid)
+  const { phone, lid } = normalizeRemoteJid(data);
   if (!phone) {
     console.warn(`[Evolution] Could not normalize remoteJid: ${remoteJid}`);
     return;
+  }
+  const variants = phoneVariants(phone);
+
+  // Número de teste: "#reiniciar" apaga a conversa e o negócio para começar do zero
+  const testPhones = getTestPhones(channel.settings);
+  const isTestPhone = variants.some((v) => testPhones.has(v));
+  const notifyPhones = getNotifyPhones(channel.settings);
+  const isNotifyPhone = variants.some((v) => notifyPhones.has(v));
+  if (isTestPhone && !isFromMe) {
+    const text = extractMessageText(data).trim().toLowerCase();
+    if (text === RESET_COMMAND) {
+      const { data: result, error: resetErr } = await supabase.rpc("reset_test_contact", {
+        p_channel_id: channel.id,
+        p_phones: variants,
+      });
+      if (resetErr) {
+        console.error("[Evolution] reset_test_contact failed:", resetErr);
+        await sendEvolutionText(channel.credentials, phone, "Não consegui reiniciar o teste. Veja os logs do webhook.");
+        return;
+      }
+      console.log("[Evolution] Test contact reset:", result);
+      await sendEvolutionText(
+        channel.credentials,
+        phone,
+        "Teste reiniciado. Sua próxima mensagem começa como um lead novo."
+      );
+      return;
+    }
   }
 
   const externalMessageId = data.key.id;
@@ -493,15 +653,31 @@ async function handleMessagesUpsert(
     ? new Date(data.messageTimestamp * 1000)
     : new Date();
 
-  // Find existing conversation
-  const { data: existingConv, error: convFindErr } = await supabase
+  // Find existing conversation: pelo número (com e sem o nono dígito) e, se não achar, pelo lid
+  const { data: convByPhone, error: convFindErr } = await supabase
     .from("messaging_conversations")
-    .select("id, contact_id")
+    .select("id, contact_id, metadata")
     .eq("channel_id", channel.id)
-    .eq("external_contact_id", phone)
+    .in("external_contact_id", variants)
+    .order("created_at", { ascending: true })
+    .limit(1)
     .maybeSingle();
 
   if (convFindErr) throw convFindErr;
+
+  let existingConv = convByPhone;
+  if (!existingConv && lid) {
+    const { data: convByLid, error: lidFindErr } = await supabase
+      .from("messaging_conversations")
+      .select("id, contact_id, metadata")
+      .eq("channel_id", channel.id)
+      .eq("metadata->>whatsapp_lid", lid)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (lidFindErr) throw lidFindErr;
+    existingConv = convByLid;
+  }
 
   let conversationId: string;
   let contactId: string | null = null;
@@ -509,13 +685,28 @@ async function handleMessagesUpsert(
   if (existingConv) {
     conversationId = existingConv.id;
     contactId = existingConv.contact_id;
+
+    // Guarda o lid para reconhecer a conversa quando o número real não vier junto
+    const convMeta = (existingConv.metadata as Record<string, unknown>) ?? {};
+    if (lid && convMeta.whatsapp_lid !== lid) {
+      const { error: lidSaveErr } = await supabase
+        .from("messaging_conversations")
+        .update({ metadata: { ...convMeta, whatsapp_lid: lid } })
+        .eq("id", conversationId);
+      if (lidSaveErr) console.error("[Evolution] Failed to save whatsapp_lid:", lidSaveErr);
+    }
   } else {
+    // Número de teste sem conversa: mensagem enviada pela DG (ex.: a confirmação do
+    // #reiniciar) não cria conversa pausada, senão o próximo teste nasceria sem IA.
+    // Número da equipe: o eco dos avisos do CRM também não vira conversa.
+    if (isFromMe && (isTestPhone || isNotifyPhone)) return;
+
     // Find or create contact
     const { data: existingContact, error: contactLookupErr } = await supabase
       .from("contacts")
       .select("id")
       .eq("organization_id", channel.organization_id)
-      .eq("phone", phone)
+      .in("phone", variants)
       .is("deleted_at", null)
       .order("created_at")
       .limit(1)
@@ -550,6 +741,25 @@ async function handleMessagesUpsert(
       }
     }
 
+    // Origem de anúncio: só na primeira mensagem recebida da conversa
+    const adAttribution = isFromMe ? null : extractAdAttribution(data);
+
+    // Conversa iniciada pela DG (prospecção pela Evolution ou mensagem do celular para
+    // um número novo): não é lead de entrada. IA pausada desde o início e sem negócio no funil.
+    const startedByDg = isFromMe;
+    const newConvMetadata: Record<string, unknown> = {
+      ...(adAttribution ? { ad_attribution: adAttribution } : {}),
+      ...(lid ? { whatsapp_lid: lid } : {}),
+      ...(startedByDg
+        ? {
+            started_by: "dg",
+            ai_paused: true,
+            ai_paused_reason: "iniciada_pela_dg",
+            ai_paused_at: new Date().toISOString(),
+          }
+        : {}),
+    };
+
     // Create conversation
     const { data: newConv, error: convCreateErr } = await supabase
       .from("messaging_conversations")
@@ -562,6 +772,7 @@ async function handleMessagesUpsert(
         contact_id: contactId,
         status: "open",
         priority: "normal",
+        ...(Object.keys(newConvMetadata).length > 0 ? { metadata: newConvMetadata } : {}),
       })
       .select("id")
       .single();
@@ -569,8 +780,8 @@ async function handleMessagesUpsert(
     if (convCreateErr) throw convCreateErr;
     conversationId = newConv.id;
 
-    // Auto-create deal if lead routing rule exists
-    if (contactId) {
+    // Auto-create deal if lead routing rule exists (só para quem escreveu primeiro)
+    if (contactId && !startedByDg) {
       const routingRule = await getLeadRoutingRule(supabase, channel.id);
       if (routingRule) {
         await autoCreateDeal(supabase, {
@@ -580,6 +791,7 @@ async function handleMessagesUpsert(
           stageId: routingRule.stageId,
           conversationId,
           contactName: pushName || phone,
+          adAttribution,
         });
       }
     }
@@ -598,6 +810,9 @@ async function handleMessagesUpsert(
       .eq("id", conversationId);
     return;
   }
+
+  // Eco de aviso do CRM para a equipe (não é resposta ao lead): não grava nem pausa a IA
+  if (isFromMe && isNotifyPhone) return;
 
   // Insert message (inbound or outbound from WhatsApp app)
   // Preserve real content type instead of always saving as 'text'
@@ -667,6 +882,85 @@ async function handleMessagesUpsert(
         console.error("[Evolution] AI processing trigger error:", err);
       });
     }
+  }
+
+  // Áudio do cliente: baixa da Evolution e manda para o CRM transcrever e responder
+  if (!isFromMe && contentType === "audio" && insertedMsg?.id) {
+    // A Evolution não guarda mensagens no banco, então o áudio só vem no próprio webhook
+    // (base64 ligado na instância); buscar depois pela API devolve "Message not found".
+    const audio =
+      extractInlineAudio(data.message) ??
+      (await fetchEvolutionAudio(channel.credentials, externalMessageId));
+    if (audio) {
+      triggerAIProcessing({
+        conversationId,
+        organizationId: channel.organization_id,
+        messageText: "[áudio]",
+        messageId: insertedMsg.id,
+        audio,
+      }).catch((err) => {
+        console.error("[Evolution] AI audio trigger error:", err);
+      });
+    }
+  }
+}
+
+// ~2 MB de áudio em base64: cobre mensagens de voz de alguns minutos e fica
+// abaixo do limite de 4,5 MB do corpo das funções da Vercel.
+const MAX_AUDIO_BASE64_LENGTH = 2_800_000;
+
+function extractInlineAudio(
+  message: EvolutionMessageContent | undefined
+): { base64: string; mimeType: string } | null {
+  const base64 = (message?.base64 ?? "").replace(/^data:[^;]+;base64,/, "");
+  if (!base64) return null;
+  if (base64.length > MAX_AUDIO_BASE64_LENGTH) {
+    console.warn("[Evolution] Audio too large, skipping transcription");
+    return null;
+  }
+
+  const rawMime = (message?.audioMessage?.mimetype as string | undefined) ?? "audio/ogg";
+  return { base64, mimeType: rawMime.split(";")[0].trim() || "audio/ogg" };
+}
+
+/**
+ * Baixa o áudio de uma mensagem recebida pela API da Evolution.
+ * Retorna null em qualquer falha: sem áudio a IA simplesmente não responde.
+ */
+async function fetchEvolutionAudio(
+  credentials: Record<string, string>,
+  messageId: string
+): Promise<{ base64: string; mimeType: string } | null> {
+  const { serverUrl, apiKey, instanceName } = credentials;
+  if (!serverUrl || !apiKey || !instanceName) return null;
+
+  try {
+    const res = await fetch(
+      `${serverUrl}/chat/getBase64FromMediaMessage/${encodeURIComponent(instanceName)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: apiKey },
+        body: JSON.stringify({ message: { key: { id: messageId } } }),
+      }
+    );
+    if (!res.ok) {
+      console.error(`[Evolution] Audio download failed: ${res.status}`);
+      return null;
+    }
+
+    const data = (await res.json()) as { base64?: string; mimetype?: string };
+    const base64 = (data.base64 ?? "").replace(/^data:[^;]+;base64,/, "");
+    if (!base64 || base64.length > MAX_AUDIO_BASE64_LENGTH) {
+      console.warn("[Evolution] Audio empty or too large, skipping transcription");
+      return null;
+    }
+
+    // "audio/ogg; codecs=opus" → "audio/ogg"
+    const mimeType = (data.mimetype ?? "audio/ogg").split(";")[0].trim() || "audio/ogg";
+    return { base64, mimeType };
+  } catch (error) {
+    console.error("[Evolution] Audio download error:", error);
+    return null;
   }
 }
 
@@ -833,6 +1127,7 @@ async function autoCreateDeal(
     stageId?: string | null;
     conversationId: string;
     contactName: string;
+    adAttribution?: Record<string, string> | null;
   }
 ) {
   try {
@@ -854,25 +1149,75 @@ async function autoCreateDeal(
       stageId = firstStage.id;
     }
 
-    const { data: newDeal, error: dealErr } = await supabase
+    // Contato que já tem negócio aberto (o banco bloqueia dois no mesmo estágio):
+    // reaproveita em vez de criar outro, senão a conversa fica sem deal_id e a IA não responde.
+    const { data: existingDeal, error: existingDealErr } = await supabase
       .from("deals")
-      .insert({
-        organization_id: params.organizationId,
-        board_id: params.boardId,
-        stage_id: stageId,
-        contact_id: params.contactId,
-        title: `${params.contactName} - WhatsApp`,
-        value: 0,
-      })
       .select("id")
-      .single();
+      .eq("organization_id", params.organizationId)
+      .eq("contact_id", params.contactId)
+      .eq("is_won", false)
+      .eq("is_lost", false)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-    if (dealErr) {
-      console.error("[Evolution] Error auto-creating deal:", dealErr);
-      return;
+    if (existingDealErr) {
+      console.error("[Evolution] Error looking up existing deal:", existingDealErr);
     }
 
-    console.log(`[Evolution] Auto-created deal: ${newDeal.id} for contact ${params.contactId}`);
+    let dealId: string;
+    let autoCreated = false;
+
+    if (existingDeal) {
+      dealId = existingDeal.id;
+      console.log(`[Evolution] Reusing open deal: ${dealId} for contact ${params.contactId}`);
+    } else {
+      const { data: newDeal, error: dealErr } = await supabase
+        .from("deals")
+        .insert({
+          organization_id: params.organizationId,
+          board_id: params.boardId,
+          stage_id: stageId,
+          status: stageId, // CRM usa stage_id e status; precisam ser iguais
+          contact_id: params.contactId,
+          title: `${params.contactName} - WhatsApp`,
+          value: 0,
+          // deals não tem colunas source/metadata: a origem fica em custom_fields
+          custom_fields: {
+            source: "whatsapp",
+            auto_created: true,
+            created_from: "messaging_webhook",
+            conversation_id: params.conversationId,
+            ...(params.adAttribution
+              ? { source_detail: "meta_ads", ...params.adAttribution }
+              : {}),
+          },
+        })
+        .select("id")
+        .single();
+
+      if (dealErr) {
+        console.error("[Evolution] Error auto-creating deal:", dealErr);
+        return;
+      }
+
+      dealId = newDeal.id;
+      autoCreated = true;
+      console.log(`[Evolution] Auto-created deal: ${dealId} for contact ${params.contactId}`);
+
+      await supabase.from("deal_activities").insert({
+        deal_id: dealId,
+        organization_id: params.organizationId,
+        type: "note",
+        description: `Lead criado automaticamente via WhatsApp. Este negócio foi criado automaticamente quando ${params.contactName} enviou uma mensagem pelo WhatsApp. Nenhuma ação manual foi necessária.`,
+        metadata: {
+          auto_created: true,
+          source: "whatsapp",
+          conversation_id: params.conversationId,
+        },
+      });
+    }
 
     // Update conversation metadata with deal reference — abort on read error
     // to avoid wiping existing JSONB data with a bad merge.
@@ -893,8 +1238,8 @@ async function autoCreateDeal(
       .update({
         metadata: {
           ...((conv?.metadata as Record<string, unknown>) || {}),
-          deal_id: newDeal.id,
-          auto_created_deal: true,
+          deal_id: dealId,
+          ...(autoCreated ? { auto_created_deal: true } : {}),
         },
       })
       .eq("id", params.conversationId);
