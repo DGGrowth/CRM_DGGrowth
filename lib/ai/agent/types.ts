@@ -33,6 +33,8 @@ export interface StageAISettings {
   response_delay_seconds: number;
   /** Keywords que trigam handoff para humano */
   handoff_keywords: string[];
+  /** Mensagem enviada ao lead no handoff (vazio = mensagem padrão) */
+  handoff_message?: string;
   /** Só responde em horário comercial */
   business_hours_only: boolean;
   /** Horário comercial (se business_hours_only = true) */

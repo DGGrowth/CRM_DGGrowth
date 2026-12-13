@@ -91,6 +91,8 @@ export interface EvaluationResult {
   evaluation?: StageAdvancementEvaluation;
   advanced?: boolean;
   newStageId?: string;
+  /** Nome do estágio para onde o deal avançou (se advanced) */
+  newStageName?: string;
   error?: string;
   /** Se requer confirmação humana (HITL) */
   requiresConfirmation?: boolean;
@@ -279,6 +281,7 @@ Avalie cada critério de avanço e decida se o lead deve avançar para o próxim
         evaluation,
         advanced: true,
         newStageId: nextStageResult.nextStageId,
+        newStageName: nextStageResult.nextStageName ?? undefined,
         tokensUsed,
       };
     }

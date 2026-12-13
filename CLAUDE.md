@@ -15,9 +15,10 @@ Este repositório é **público**: nunca commitar tokens, App Secret, chaves ou 
 - Método: diagnóstico de processos → piloto em produção → expansão. Oferta de entrada: **teste de até 30 dias**
   com meta combinada; valor do teste abatido do projeto. **Valores nunca são ditos pelo agente** (só o especialista).
 - Roteiro em vigor: `supabase/manual/20261210_agente_automacao_processos.sql`, **aplicado em 10/12/2026**.
-  Os de 04/11 (duas frentes, diagnóstico por Pix) e 27/11 (este **nunca chegou ao banco**) estão obsoletos.
-- Roteiros antigos do agente SDR/Closer (duas frentes), objeções e decisões: Claude Doc
-  https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw (desatualizado)
+  Os de 04/11 (duas frentes, diagnóstico por Pix) e 27/11 (este **nunca chegou ao banco**) foram apagados do repo
+  em 10/12 (PR #12); ficam só no histórico do git.
+- Roteiro do agente SDR/Closer, objeções, configurações e decisões: Claude Doc
+  https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw (atualizado em 10/12/2026 com o roteiro em vigor)
 
 ## Onde as coisas rodam
 - **App (Vercel)**: https://crm-dg-growth.vercel.app — projeto `dg-growths-projects/crm-dg-growth`.
@@ -87,7 +88,9 @@ O Carlos continua respondendo pelo celular no mesmo número; a IA atende site e 
 - Testado em produção: texto, áudio, pausa por resposta humana, reinício da VM (sessão reconecta sozinha).
   Contato totalmente novo (número que nunca falou com o CRM): testado pelo Carlos em 03/11/2026.
 - Risco inerente da API não oficial: banimento. Evitar disparos em massa e mensagens a quem não escreveu primeiro.
-- PRs: #6 (pausa por humano), #7 (negócio existente + áudio), #8 (sincroniza áudio via base64). Todos mergeados.
+- PRs: #6 (pausa por humano), #7 (negócio existente + áudio), #8 (sincroniza áudio via base64), #12 (webhook v5 que separa a prospecção
+  + roteiro de automação de processos, mergeado em 10/12/2026). Todos mergeados.
+- Branch `feat/agente-duas-frentes`: nome antigo, já mergeada. Trabalho novo começa num branch novo a partir da `main`.
 
 ### 1c. Agente SDR/Closer: melhoria e automação de processos (no ar desde 10/12/2026)
 Frente única, **um funil só**. Sem mudança de código, funis ou etapas.
@@ -133,5 +136,9 @@ O CRM não compartilha código, banco nem credenciais com ele.
 4b. ~~Fase 2 das duas frentes~~ — cancelada em 10/12/2026: a DG deixou o marketing; frente única.
 4c. Testar o roteiro de 10/12 (lista na seção 1c) e ler as conversas no banco (`messaging_messages`, `ai_conversation_log`).
    A conversa de teste da Vivian (`6993009d-…`, deal `55dfeb78-…`) ficou em "Diagnóstico agendado" e pode ser apagada.
-   Os scripts de 04/11 e 27/11 em `supabase/manual/` estão obsoletos (decidir se apaga ou commita como histórico).
+   Teste: número que nunca falou com a DG; o Carlos não responde pelo celular durante o teste (pausa a IA);
+   entre cenários, resetar o contato no banco.
+4d. Testar a separação da prospecção (webhook v5): resposta de um prospect não pode criar negócio nem acordar a IA.
+4e. Antes de reativar os anúncios do Meta Ads, revisar o texto (foi escrito antes do novo posicionamento).
+4f. Revisar o diagrama do funil no Claude Doc (pode citar "diagnóstico marcado").
 5. Ajustes finos do agente que a UI não expõe (palavras de handoff, delay, máx. mensagens) via SQL.
