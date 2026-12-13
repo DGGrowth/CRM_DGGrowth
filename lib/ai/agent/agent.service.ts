@@ -15,7 +15,7 @@ import { checkRateLimit, recordRateCall } from './rate-limiter';
 import { checkTokenBudget } from './token-budget';
 import { buildLeadContext, formatContextForPrompt } from './context-builder';
 import { getChannelRouter } from '@/lib/messaging/channel-router.service';
-import { evaluateStageAdvancement } from './stage-evaluator';
+import { evaluateStageAdvancement, type StageAdvancementEvaluation } from './stage-evaluator';
 import { extractAndUpdateBANT } from '../extraction/extraction.service';
 import {
   buildConversationalPromptFromPatterns,
@@ -540,6 +540,20 @@ export async function processIncomingMessage(
       } else if (evalResult.requiresConfirmation && evalResult.pendingAdvanceId) {
         console.log('[AIAgent] Stage advancement requires HITL confirmation:', evalResult.pendingAdvanceId);
       }
+
+      // Avisa o time na hora em que a IA qualifica o lead (ou pede confirmação),
+      // para o vendedor assumir enquanto o lead ainda está na conversa.
+      if (evalResult.evaluation && (evalResult.advanced || evalResult.requiresConfirmation)) {
+        await notifyStageAdvance({
+          supabase,
+          organizationId,
+          context,
+          toStageName:
+            evalResult.newStageName ?? evalResult.suggestion?.targetStageName ?? 'Próxima etapa',
+          pendingConfirmation: !evalResult.advanced,
+          evaluation: evalResult.evaluation,
+        });
+      }
     }
 
     return {
@@ -936,6 +950,46 @@ async function handleHandoff(
     action: 'handoff',
     reason,
   };
+}
+
+/**
+ * Envia pelo Telegram o aviso de lead qualificado pela IA, com o resumo da avaliação.
+ * Nunca lança erro: falha no aviso não pode atrapalhar a resposta ao lead.
+ */
+async function notifyStageAdvance(params: {
+  supabase: SupabaseClient;
+  organizationId: string;
+  context: LeadContext;
+  toStageName: string;
+  pendingConfirmation: boolean;
+  evaluation: StageAdvancementEvaluation;
+}): Promise<void> {
+  const { supabase, organizationId, context, toStageName, pendingConfirmation, evaluation } = params;
+  try {
+    const { data: orgTelegram } = await supabase
+      .from('organization_settings')
+      .select('telegram_bot_token, telegram_chat_id')
+      .eq('organization_id', organizationId)
+      .maybeSingle();
+
+    if (!orgTelegram?.telegram_bot_token || !orgTelegram?.telegram_chat_id) return;
+
+    const { sendTelegramMessage, formatStageAdvanceMessage } = await import('@/lib/notifications/telegram');
+    const message = formatStageAdvanceMessage({
+      contactName: context.contact?.name ?? 'Lead',
+      contactPhone: context.contact?.phone,
+      fromStageName: context.stage.name,
+      toStageName,
+      pendingConfirmation,
+      reasoning: evaluation.reasoning,
+      evidence: evaluation.criteriaEvaluation.map((c) => ({ criterion: c.criterion, evidence: c.evidence })),
+      appUrl: process.env.NEXT_PUBLIC_APP_URL,
+      dealId: context.deal?.id,
+    });
+    await sendTelegramMessage(orgTelegram.telegram_bot_token, orgTelegram.telegram_chat_id, message);
+  } catch (err) {
+    console.error('[AIAgent] Failed to send Telegram stage-advance notification:', err);
+  }
 }
 
 // =============================================================================
