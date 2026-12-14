@@ -14,11 +14,11 @@ Este repositório é **público**: nunca commitar tokens, App Secret, chaves ou 
 - Público: empresas de **todos os portes** com processos repetitivos (sem corte de faturamento).
 - Método: diagnóstico de processos → piloto em produção → expansão. Oferta de entrada: **teste de até 30 dias**
   com meta combinada; valor do teste abatido do projeto. **Valores nunca são ditos pelo agente** (só o especialista).
-- Roteiro em vigor: `supabase/manual/20261210_agente_automacao_processos.sql`, **aplicado em 10/12/2026**.
-  Os de 04/11 (duas frentes, diagnóstico por Pix) e 27/11 (este **nunca chegou ao banco**) foram apagados do repo
+- Roteiro em vigor: `supabase/manual/20261213_agente_unico_triagem.sql` (agente único), **aplicado em 13/12/2026**.
+  O de 10/12 (SDR + Closer, `20261210_agente_automacao_processos.sql`) ficou só como histórico. Os de 04/11 (duas frentes, diagnóstico por Pix) e 27/11 (este **nunca chegou ao banco**) foram apagados do repo
   em 10/12 (PR #12); ficam só no histórico do git.
-- Roteiro do agente SDR/Closer, objeções, configurações e decisões: Claude Doc
-  https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw (atualizado em 10/12/2026 com o roteiro em vigor)
+- Claude Doc do roteiro (objeções, configurações e decisões): https://claude.ai/artifact/P3mJp1F3wgpSTseMTQHjrw
+  (**desatualizado**: ainda descreve o SDR/Closer de 10/12; a fonte da verdade é o SQL de 13/12)
 
 ## Onde as coisas rodam
 - **App (Vercel)**: https://crm-dg-growth.vercel.app — projeto `dg-growths-projects/crm-dg-growth`.
@@ -38,12 +38,8 @@ conversa e negócio (etapa "Novo lead") → `POST /api/messaging/ai/process` →
   (a UI do CRM não edita credenciais; atualizar via SQL com `jsonb_set`).
 - IA: Gemini, modelo em `organization_settings.ai_model` = `gemini-3.5-flash-lite`
   (modelos maiores deram 503 "high demand" no plano gratuito e estouraram os 60s da Vercel).
-- **Frente única (desde 10/12/2026): melhoria e automação de processos.** Prompts em
-  `supabase/manual/20261210_agente_automacao_processos.sql`.
-- Agentes por etapa em `stage_ai_config`: **Novo lead = SDR** (qualifica segmento, processo e tamanho do problema,
-  sistemas, urgência, decisor; quem pede marketing é avisado que a DG não oferece mais) e **Qualificado = Closer**
-  (explica o início do trabalho, pede e-mail e site; o especialista continua pelo WhatsApp, sem horário e sem valores).
-  Atenção: ligar/desligar a IA da etapa pela UI **sobrescreve o prompt com o padrão** — reaplicar.
+- **Frente única (desde 10/12/2026): melhoria e automação de processos.** Agente em vigor: seção 1c.
+- Atenção: ligar/desligar a IA da etapa pela UI **sobrescreve o prompt com o padrão** — reaplicar.
   Manter `notify_team = false` nas etapas de IA (true causa handoff imediato).
 - Correções já feitas (PR #1): `sourceLabel` duplicado, `messageId` deve ser o UUID interno,
   negócio automático usa `custom_fields` (não existe `deals.source/metadata`),
@@ -61,7 +57,7 @@ O Carlos continua respondendo pelo celular no mesmo número; a IA atende site e 
 - Canal no CRM: `messaging_channels.id = c6618546-0438-45ca-b7cb-3668d08a7251` (provider `evolution`,
   status `connected`; **só `connected`/`active` são aceitos pelo webhook**). Regra em `lead_routing_rules`
   leva novos contatos ao board principal, etapa "Novo lead".
-- Edge function `messaging-webhook-evolution`: publicada no Supabase (versão 5 em 01/12/2026, verify_jwt **desligado**).
+- Edge function `messaging-webhook-evolution`: publicada no Supabase (**versão 7** em 13/12/2026, verify_jwt **desligado**).
   O plugin do Supabase está ligado nesta pasta (`.claude/settings.json`, conta da DG): dá para publicar e rodar SQL daqui.
   Autenticação: header `apikey` do webhook = `credentials.apiKey` do canal.
 - **Segredos** ficam no GCP Secret Manager (`evolution-api-key`, `evolution-db-password`,
@@ -89,31 +85,32 @@ O Carlos continua respondendo pelo celular no mesmo número; a IA atende site e 
   Contato totalmente novo (número que nunca falou com o CRM): testado pelo Carlos em 03/11/2026.
 - Risco inerente da API não oficial: banimento. Evitar disparos em massa e mensagens a quem não escreveu primeiro.
 - PRs: #6 (pausa por humano), #7 (negócio existente + áudio), #8 (sincroniza áudio via base64), #12 (webhook v5 que separa a prospecção
-  + roteiro de automação de processos, mergeado em 10/12/2026). Todos mergeados.
+  + roteiro de automação de processos, mergeado em 10/12/2026), #13 (agente único, avisos pelo WhatsApp, #reiniciar,
+  respostas sem duplicar; mergeado em 13/12/2026). Todos mergeados.
 - Branch `feat/agente-duas-frentes`: nome antigo, já mergeada. Trabalho novo começa num branch novo a partir da `main`.
 
-### 1c. Agente SDR/Closer: melhoria e automação de processos (no ar desde 10/12/2026)
-Frente única, **um funil só**. Sem mudança de código, funis ou etapas.
-- Fonte dos textos: `supabase/manual/20261210_agente_automacao_processos.sql` (rodar de novo se alguém ligar/desligar
-  a IA da etapa pela UI, que sobrescreve o prompt). Aplicado por SQL no board `0e9b00f7-…` (etapas Novo lead e Qualificado).
-  Conferir no banco depois de aplicar: em 10/12 descobrimos que o roteiro de 27/11 nunca tinha sido aplicado.
-- Decisões do Carlos (10/12): sem corte de faturamento; o agente **nunca fala de valores** (prazo e investimento saem do
-  especialista depois do diagnóstico); pode citar o diagnóstico de processos e o teste de até 30 dias; próximo passo =
-  e-mail + especialista continua pelo WhatsApp (sem horários). Quem pede marketing/anúncios/site: avisar que a DG não
-  oferece mais e perguntar se há processo interno; senão encerrar. Sem Pix, sem emojis.
-- Lead sem perfil (critérios "Para quem não é" do site): ferramenta pronta sem olhar processo, sem acesso a dados/pessoas,
-  automação sem supervisão humana, pessoa física, emprego, fornecedor. Encerrar com educação, sem desconto.
-- Settings atuais: handoff `falar com humano`, `atendente`, `pessoa real`; delay 20s; **max_messages SDR 16 e Closer 30**.
-  **Armadilha:** `max_messages_per_conversation` conta TODAS as mensagens da IA na conversa (`agent.service.ts:408`), não por etapa.
-  O Closer com 8 dava handoff imediato ("Limite de mensagens atingido") ao receber o lead; por isso o limite do Closer
-  precisa ser maior que o do SDR.
-- Critérios: SDR 5 (processo identificado, dor clara, 90 dias, decisor, aceitou continuidade); Closer 2 (aceitou, e-mail).
-  O `stage-evaluator` exige todos `met=true`.
-- **Falta testar (roteiro de 10/12):** lead com processo claro (ex.: lançamento de notas) até o e-mail; primeira mensagem
-  vaga; pedido de preço (não pode dizer valor); lead pedindo anúncios/Instagram (aviso e encerramento); handoff
-  "quero falar com um atendente".
-- Limitação conhecida: depois de "Diagnóstico agendado" não há IA; mensagens do lead ficam sem resposta e o Carlos
-  não é avisado (ver pendência 4).
+### 1c. Agente único de triagem (no ar desde 13/12/2026; substituiu o SDR/Closer de 10/12)
+Decisão do Carlos após pesquisa (13/12): volume baixo e venda consultiva com o fundador como especialista → IA atende
+rápido, faz uma triagem curtíssima e passa o lead; o especialista faz diagnóstico e fechamento.
+- Fonte dos textos: `supabase/manual/20261213_agente_unico_triagem.sql` (prompt base da org + etapa Novo lead; Qualificado
+  com IA **desligada**). Rodar de novo se alguém ligar/desligar a IA da etapa pela UI. Conferir no banco depois de aplicar.
+- Fluxo (definido pelo Carlos): 1) abertura fixa "Olá, tudo bem? Sou uma assistente automatizada, baseada em inteligência
+  artificial, configurada pelos especialistas da DG Growth. Você pode ter isso na sua empresa, e muito mais! Posso anotar
+  seu nome? E este número é o melhor para contato?"; 2) pergunta o **segmento**; 3) numa mensagem, cita **3 processos do
+  segmento** que a IA melhora e pergunta se quer contato de um especialista; 4) aceitou → "Combinado..." e o negócio vai
+  para Qualificado (IA fica muda). Nunca fala de valores, sem e-mail, sem horário, sem emojis.
+- Critérios (2, todos `met=true`): informou segmento/processo ou pediu pessoa; aceitou o contato.
+- Settings: max_messages 12, delay 20s, `handoff_message` (resposta ao lead no handoff), handoff_keywords só frases
+  completas ("falar com um atendente", "pessoa real"...; nunca palavra solta como "atendente").
+  **Armadilha:** `max_messages_per_conversation` conta TODAS as mensagens da IA na conversa, não por etapa.
+- **Avisos para a equipe pelo WhatsApp** (PR #13): lead qualificado ou pedido de humano → o número da empresa manda
+  mensagem para `messaging_channels.settings.notifyPhones` (só no banco; o do Carlos já cadastrado). Vale para qualquer
+  cliente (config por canal). Telegram continua opcional (`organization_settings.telegram_*`). No handoff a IA da conversa
+  fica pausada (`ai_paused_reason = 'handoff'`). Webhook v7 ignora o eco desses avisos.
+- Mensagens seguidas do lead: depois do delay, só a execução da última mensagem responde (`hasNewerInboundMessage`).
+- **Teste pelo número pessoal do Carlos** (`settings.testPhones`): `#reiniciar` chama `public.reset_test_contact` e apaga
+  conversa e negócio do contato para recomeçar como lead novo. Testado em 13/12: fluxo completo até Qualificado.
+- Limitação conhecida: depois de Qualificado não há IA; mensagens do lead ficam para o Carlos responder.
 
 ## 2. Instagram orgânico automático (projeto separado)
 Não faz mais parte do CRM. Vive em https://github.com/DGGrowth/instagram-autopost
@@ -132,13 +129,16 @@ O CRM não compartilha código, banco nem credenciais com ele.
 2b. Erro não fatal: `ai_conversation_log.context_snapshot` nulo ao registrar tokens.
 2c. Monitorar o tamanho do schema `evolution` no Supabase (free ~500 MB; mensagens agora são salvas).
 3. Ativar faturamento do Gemini (Google AI Studio) para estabilidade; depois testar modelo maior.
-4. Aviso de lead qualificado para o Carlos: Telegram (já suportado no CRM) ou WhatsApp (exige código).
+4. ~~Aviso de lead qualificado~~ — feito em 13/12/2026 pelo WhatsApp (PR #13; produção `88ea35d` READY na Vercel em 13/12).
+   Falta ver o aviso chegar num teste real (fluxo até "sim" e um teste com "quero falar com um atendente").
+4g. ~~`NEXT_PUBLIC_APP_URL`~~ — criada na Vercel em 14/12/2026 (produção, `https://crm-dg-growth.vercel.app`): dá o link
+   "Abrir no CRM" nos avisos. Variável `NEXT_PUBLIC_*` só vale depois de um novo deploy.
 4b. ~~Fase 2 das duas frentes~~ — cancelada em 10/12/2026: a DG deixou o marketing; frente única.
-4c. Testar o roteiro de 10/12 (lista na seção 1c) e ler as conversas no banco (`messaging_messages`, `ai_conversation_log`).
+4c. Testar mais cenários do agente único: pedido de preço, lead pedindo marketing, "quero falar com um atendente"
+   (deve responder `handoff_message`, pausar e avisar), segmento incomum. Ler `messaging_messages` e `ai_conversation_log`.
    A conversa de teste da Vivian (`6993009d-…`, deal `55dfeb78-…`) ficou em "Diagnóstico agendado" e pode ser apagada.
-   Teste: número que nunca falou com a DG; o Carlos não responde pelo celular durante o teste (pausa a IA);
-   entre cenários, resetar o contato no banco.
+   Teste: pelo número pessoal com `#reiniciar` (seção 1c); o Carlos não responde pelo número da DG durante o teste.
 4d. Testar a separação da prospecção (webhook v5): resposta de um prospect não pode criar negócio nem acordar a IA.
 4e. Antes de reativar os anúncios do Meta Ads, revisar o texto (foi escrito antes do novo posicionamento).
-4f. Revisar o diagrama do funil no Claude Doc (pode citar "diagnóstico marcado").
+4f. Atualizar o Claude Doc do roteiro para o agente único de 13/12.
 5. Ajustes finos do agente que a UI não expõe (palavras de handoff, delay, máx. mensagens) via SQL.
