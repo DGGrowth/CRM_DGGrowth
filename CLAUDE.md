@@ -129,7 +129,10 @@ O CRM não compartilha código, banco nem credenciais com ele.
 2b. Erro não fatal: `ai_conversation_log.context_snapshot` nulo ao registrar tokens.
 2c. Monitorar o tamanho do schema `evolution` no Supabase (free ~500 MB; mensagens agora são salvas).
 3. Ativar faturamento do Gemini (Google AI Studio) para estabilidade; depois testar modelo maior.
-4. ~~Aviso de lead qualificado~~ — feito em 13/12/2026 pelo WhatsApp (PR #13). Falta ver o aviso chegar num teste real.
+4. ~~Aviso de lead qualificado~~ — feito em 13/12/2026 pelo WhatsApp (PR #13; produção `88ea35d` READY na Vercel em 13/12).
+   Falta ver o aviso chegar num teste real (fluxo até "sim" e um teste com "quero falar com um atendente").
+4g. `NEXT_PUBLIC_APP_URL` **não existe** nas variáveis da Vercel (conferido em 14/12/2026): o aviso sai sem o link
+   "Abrir no CRM". Criar com `https://crm-dg-growth.vercel.app` (produção) e fazer novo deploy.
 4b. ~~Fase 2 das duas frentes~~ — cancelada em 10/12/2026: a DG deixou o marketing; frente única.
 4c. Testar mais cenários do agente único: pedido de preço, lead pedindo marketing, "quero falar com um atendente"
    (deve responder `handoff_message`, pausar e avisar), segmento incomum. Ler `messaging_messages` e `ai_conversation_log`.
