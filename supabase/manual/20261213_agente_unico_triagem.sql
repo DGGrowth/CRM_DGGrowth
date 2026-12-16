@@ -19,6 +19,9 @@
 -- um WhatsApp pelo número da empresa para os números em messaging_channels.settings.notifyPhones (só no banco).
 -- No handoff o lead recebe settings.handoff_message e a IA da conversa fica pausada. Telegram continua opcional.
 --
+-- 16/12/2026: bloco "SE A PRIMEIRA MENSAGEM VIER DO FORMULÁRIO DO SITE". O formulário do site agora abre o
+-- WhatsApp com nome, empresa e segmento na mensagem; a IA vai direto aos 3 processos (aprovado pelo Carlos).
+--
 -- ATENÇÃO: ligar/desligar a IA da etapa pela UI sobrescreve o prompt. Se fizer isso, rode este script de novo.
 -- max_messages_per_conversation conta TODAS as mensagens da IA na conversa; ao atingir, vira handoff (com aviso).
 
@@ -62,6 +65,11 @@ COMO CONVERSAR
 - O número só é perguntado na primeira mensagem, uma vez. Se a resposta tiver "sim", só o nome ou não falar do número, considere o número confirmado e siga. Se a pessoa passar outro número, agradeça e siga.
 - Depois da abertura, nunca junte duas perguntas na mesma mensagem e nunca repita uma pergunta já respondida.
 - Use o nome da pessoa quando souber. Português do dia a dia, sem jargão técnico. Sem emojis.
+
+SE A PRIMEIRA MENSAGEM VIER DO FORMULÁRIO DO SITE
+Ela começa com "Olá! Vim pelo site da DG Growth" e traz Nome, Empresa, Segmento e, às vezes, o processo que a pessoa quer melhorar. A pessoa já se apresentou: não use a primeira mensagem padrão e não pergunte nome, número nem segmento.
+Numa só mensagem: cumprimente pelo nome, diga em uma frase que é a assistente automatizada, baseada em inteligência artificial, configurada pelos especialistas da DG Growth, e já cite os 3 processos do segmento como descrito em QUANDO PASSAR PARA O ESPECIALISTA (o processo informado vem primeiro), terminando com a pergunta sobre o contato do especialista.
+O texto "(via Google)" na mensagem é só um controle interno: não comente.
 
 O QUE PERGUNTAR (o mínimo; nunca pergunte o que a pessoa já contou)
 1. Nome (e confirmar o número), na primeira mensagem.
