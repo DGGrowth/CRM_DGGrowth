@@ -57,7 +57,12 @@ O Carlos continua respondendo pelo celular no mesmo número; a IA atende site e 
 - Canal no CRM: `messaging_channels.id = c6618546-0438-45ca-b7cb-3668d08a7251` (provider `evolution`,
   status `connected`; **só `connected`/`active` são aceitos pelo webhook**). Regra em `lead_routing_rules`
   leva novos contatos ao board principal, etapa "Novo lead".
-- Edge function `messaging-webhook-evolution`: publicada no Supabase (**versão 7** em 13/12/2026, verify_jwt **desligado**).
+- Edge function `messaging-webhook-evolution`: publicada no Supabase (**versão 8** em 16/12/2026, verify_jwt **desligado**).
+- **Números que não são lead** (dono, família, clientes ativos): `messaging_channels.settings.ignorePhones` (só no banco,
+  editar por SQL com `jsonb_set`). Não criam contato, conversa nem negócio; a IA não responde. `testPhones` tem prioridade.
+  Nome do contato vem só do `pushName` de quem escreve (em `fromMe` ele é o perfil da DG: "Dg growth"/"Você"). PR #15.
+- **CRM zerado em 16/12/2026** (contatos, negócios, conversas, mensagens). Backup local em
+  `Clientes\DG Growth\08_Relatorios\2026-12-16_backup-crm\` (nunca no repo).
   O plugin do Supabase está ligado nesta pasta (`.claude/settings.json`, conta da DG): dá para publicar e rodar SQL daqui.
   Autenticação: header `apikey` do webhook = `credentials.apiKey` do canal.
 - **Segredos** ficam no GCP Secret Manager (`evolution-api-key`, `evolution-db-password`,
