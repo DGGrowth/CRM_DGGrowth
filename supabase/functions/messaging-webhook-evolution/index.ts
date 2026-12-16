@@ -202,6 +202,18 @@ function getNotifyPhones(settings: Record<string, unknown> | null | undefined): 
   return new Set(list.flatMap((p) => phoneVariants(`+${p.replace(/\D/g, "")}`)));
 }
 
+/**
+ * Números que não são lead (o próprio dono, família, clientes ativos, contatos pessoais),
+ * em messaging_channels.settings.ignorePhones. Mensagens deles, recebidas ou enviadas,
+ * não criam contato, conversa nem negócio, e a IA não responde. Editável por SQL, sem deploy.
+ * Número que também está em testPhones continua sendo tratado como teste.
+ */
+function getIgnorePhones(settings: Record<string, unknown> | null | undefined): Set<string> {
+  const raw = settings?.ignorePhones;
+  const list = Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+  return new Set(list.flatMap((p) => phoneVariants(`+${p.replace(/\D/g, "")}`)));
+}
+
 /** Envia um texto pela Evolution. Falha só gera log. */
 async function sendEvolutionText(
   credentials: Record<string, string>,
@@ -623,6 +635,14 @@ async function handleMessagesUpsert(
   const isTestPhone = variants.some((v) => testPhones.has(v));
   const notifyPhones = getNotifyPhones(channel.settings);
   const isNotifyPhone = variants.some((v) => notifyPhones.has(v));
+
+  // Número que não é lead: nada entra no CRM
+  const ignorePhones = getIgnorePhones(channel.settings);
+  if (!isTestPhone && variants.some((v) => ignorePhones.has(v))) {
+    console.log("[Evolution] Ignored phone, skipping message");
+    return;
+  }
+
   if (isTestPhone && !isFromMe) {
     const text = extractMessageText(data).trim().toLowerCase();
     if (text === RESET_COMMAND) {
@@ -648,7 +668,9 @@ async function handleMessagesUpsert(
   const externalMessageId = data.key.id;
   const { contentType, content } = extractMessageContent(data);
   const messageText = extractMessageText(data); // for last_message_preview only
-  const pushName = data.pushName;
+  // Em mensagem enviada pela DG (fromMe), o pushName é o nome de quem enviou, ou seja,
+  // o próprio perfil da DG ("Dg growth" pelo celular, "Você" pela API). Só vale o do contato.
+  const pushName = isFromMe ? undefined : data.pushName?.trim() || undefined;
   const timestamp = data.messageTimestamp
     ? new Date(data.messageTimestamp * 1000)
     : new Date();
@@ -694,6 +716,17 @@ async function handleMessagesUpsert(
         .update({ metadata: { ...convMeta, whatsapp_lid: lid } })
         .eq("id", conversationId);
       if (lidSaveErr) console.error("[Evolution] Failed to save whatsapp_lid:", lidSaveErr);
+    }
+
+    // Contato que nasceu só com o número (conversa iniciada pela DG): quando ele responde,
+    // passa a usar o nome do perfil dele. Nome dado por alguém da equipe não é trocado.
+    if (pushName && contactId) {
+      const { error: nameErr } = await supabase
+        .from("contacts")
+        .update({ name: pushName })
+        .eq("id", contactId)
+        .in("name", variants);
+      if (nameErr) console.error("[Evolution] Failed to update contact name:", nameErr);
     }
   } else {
     // Número de teste sem conversa: mensagem enviada pela DG (ex.: a confirmação do
